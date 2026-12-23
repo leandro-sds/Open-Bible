@@ -12,6 +12,7 @@ import random
 import speech
 import zipfile
 import datetime
+import threading
 from collections import defaultdict
 from scriptHandler import script
 
@@ -76,6 +77,52 @@ def _ensure_dir(path):
 def _ensure_addon_config_dir():
 	return _ensure_dir(NVDA_CONFIG_BASE)
 
+
+_trava_gravacao = threading.Lock()
+
+
+def salvar_json_seguro(caminho, dados):
+	"""Grava um .json sem risco de perder o arquivo inteiro: grava primeiro
+	num arquivo temporário ao lado e só troca pelo definitivo quando a
+	gravação terminou inteira. Se o computador desligar no meio, fica o
+	arquivo antigo ou o novo, nunca um pedaço (favoritos, notas e
+	configurações não se perdem mais)."""
+	temporario = caminho + ".tmp"
+	with _trava_gravacao:
+		with open(temporario, "w", encoding="utf-8") as f:
+			json.dump(dados, f, ensure_ascii=False, indent=2)
+			f.flush()
+			try:
+				os.fsync(f.fileno())
+			except Exception:
+				pass
+		os.replace(temporario, caminho)
+
+
+# Página para quem quiser apoiar o desenvolvimento. Aparece só no menu
+# Ajuda e no Sobre, nunca como aviso que interrompe a leitura.
+URL_COLABORE = "https://leandross.com.br/colabore/"
+
+
+def _carregar_devocional_rma():
+	"""Carrega o núcleo do devocional (openBibleLib/devocional_rma.py) pelo
+	caminho do arquivo. Ele fica numa pasta à parte para o NVDA não tentar
+	carregá-lo como se fosse outro complemento, e com nome próprio para não
+	se misturar com o complemento Devocional RMA, se ele também estiver
+	instalado."""
+	import importlib.util
+	caminho = os.path.join(PLUGIN_BASE_DIR, "openBibleLib", "devocional_rma.py")
+	spec = importlib.util.spec_from_file_location("openBible_devocional_rma", caminho)
+	modulo = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(modulo)
+	return modulo
+
+
+try:
+	devocional_rma = _carregar_devocional_rma()
+except Exception:
+	devocional_rma = None
+
 class ConfigManager:
 	def __init__(self):
 		_ensure_addon_config_dir()
@@ -98,8 +145,7 @@ class ConfigManager:
 
 	def _save_direct(self, data):
 		try:
-			with open(self.configPath, "w", encoding="utf-8") as f:
-				json.dump(data, f, ensure_ascii=False, indent=2)
+			salvar_json_seguro(self.configPath, data)
 		except Exception:
 			if ui:
 				ui.message("Open Bible: Não foi possível salvar a configuração.")
@@ -147,6 +193,23 @@ class ConfigManager:
 		self.data["naoPerguntarFechar"] = bool(flag)
 		self._save()
 
+	def get_mostrar_numeros_versiculos(self):
+		# Ligado por padrão: mantém a leitura como sempre foi.
+		return bool(self.data.get("mostrarNumerosVersiculos", True))
+
+	def set_mostrar_numeros_versiculos(self, flag):
+		self.data["mostrarNumerosVersiculos"] = bool(flag)
+		self._save()
+
+	def get_mostrar_devocional(self):
+		# Padrão True: o devocional do dia aparece na primeira vez que o
+		# Open Bible é aberto em cada dia (item do menu vem marcado).
+		return bool(self.data.get("mostrarDevocionalAoIniciar", True))
+
+	def set_mostrar_devocional(self, flag: bool):
+		self.data["mostrarDevocionalAoIniciar"] = bool(flag)
+		self._save()
+
 	def get_speak_on_startup(self):
 		return bool(self.data.get("falarFavoritoAoIniciar", False))
 
@@ -171,8 +234,7 @@ class FavoritesManager:
 					and {"livro", "capitulo", "versiculo", "texto"} <= set(f.keys())
 				]
 				return data
-			with open(self.path, "w", encoding="utf-8") as f:
-				json.dump([], f, ensure_ascii=False, indent=2)
+			salvar_json_seguro(self.path, [])
 			return []
 		except Exception:
 			return []
@@ -198,8 +260,7 @@ class FavoritesManager:
 
 	def _save(self):
 		try:
-			with open(self.path, "w", encoding="utf-8") as f:
-				json.dump(self.favoritos, f, ensure_ascii=False, indent=2)
+			salvar_json_seguro(self.path, self.favoritos)
 		except Exception as e:
 			if ui:
 				ui.message(f"Erro ao salvar favoritos: {e}")
@@ -224,8 +285,7 @@ class ReadChaptersManager:
 					if isinstance(item, dict) and {"livro", "capitulo"} <= set(item.keys())
 				]
 				return data
-			with open(self.path, "w", encoding="utf-8") as f:
-				json.dump([], f, ensure_ascii=False, indent=2)
+			salvar_json_seguro(self.path, [])
 			return []
 		except Exception:
 			return []
@@ -252,8 +312,7 @@ class ReadChaptersManager:
 
 	def _save(self):
 		try:
-			with open(self.path, "w", encoding="utf-8") as f:
-				json.dump(self.lidos, f, ensure_ascii=False, indent=2)
+			salvar_json_seguro(self.path, self.lidos)
 		except Exception:
 			pass
 
@@ -277,6 +336,7 @@ class BibleManager:
 		self.bible_tree = {}
 		self.indexPorLivro = defaultdict(list)
 		self.indexCapPorLivro = defaultdict(set)
+		self._textosNormalizados = None
 
 	def _detectarVersoes(self):
 		versoes = {}
@@ -306,13 +366,12 @@ class BibleManager:
 		with open(caminho, "r", encoding="utf-8") as f:
 			biblia = json.load(f)
 
-		self.bible_tree = defaultdict(lambda: defaultdict(list))
-		self.indexPorLivro.clear()
-		self.indexCapPorLivro.clear()
-
-		bt = self.bible_tree
-		ipl = self.indexPorLivro
-		icpl = self.indexCapPorLivro
+		# Monta tudo em variáveis novas e só troca no final: se a Bíblia
+		# tiver algum defeito no meio, a versão que já estava aberta
+		# continua inteira, em vez de ficar pela metade.
+		bt = defaultdict(lambda: defaultdict(list))
+		ipl = defaultdict(list)
+		icpl = defaultdict(set)
 
 		for v in biblia:
 			livro = v["livro"]
@@ -321,8 +380,29 @@ class BibleManager:
 			ipl[livro].append(v)
 			icpl[livro].add(cap)
 
+		if not bt:
+			raise ValueError(f"A versão '{versao}' está vazia.")
+
+		self.bible_tree = bt
+		self.indexPorLivro = ipl
+		self.indexCapPorLivro = icpl
+		self._textosNormalizados = None  # cache da busca sem acentos
 		self.versaoAtual = versao
 		return biblia
+
+	def textos_normalizados(self):
+		"""Texto de cada versículo já sem acentos e em minúsculas, guardado
+		depois da primeira busca. Tirar os acentos dos ~31 mil versículos
+		era o que mais pesava em cada busca; agora isso é feito uma vez só
+		por versão aberta, e as buscas seguintes ficam quase instantâneas."""
+		cache = getattr(self, "_textosNormalizados", None)
+		if cache is None:
+			cache = {}
+			for lista_versos in self.indexPorLivro.values():
+				for v in lista_versos:
+					cache[id(v)] = normalizar(v.get("texto", ""))
+			self._textosNormalizados = cache
+		return cache
 
 	def carregar_para_leitura(self, versao):
 		caminho = self.versoes.get(versao)
@@ -335,6 +415,21 @@ class BibleManager:
 	def adicionar_arquivo_json(self, origem):
 		if not os.path.isfile(origem) or not origem.lower().endswith(".json"):
 			raise ValueError("Arquivo inválido. Selecione um .json.")
+		# Confere se é mesmo uma Bíblia no formato do Open Bible, e não um
+		# .json qualquer. Antes, qualquer JSON válido era aceito e só dava
+		# erro depois, na hora de abrir, ou deixava a lista de livros vazia.
+		try:
+			with open(origem, "r", encoding="utf-8-sig") as f:
+				conteudo = json.load(f)
+		except Exception:
+			raise ValueError("O arquivo não pôde ser lido como JSON.")
+		campos = {"livro", "capitulo", "versiculo", "texto"}
+		if (not isinstance(conteudo, list) or not conteudo
+				or not all(isinstance(v, dict) and campos <= set(v.keys()) for v in conteudo)):
+			raise ValueError(
+				"Este arquivo não é uma Bíblia no formato do Open Bible "
+				"(cada versículo precisa ter livro, capítulo, versículo e texto).")
+		del conteudo
 		os.makedirs(self.bibliasDir, exist_ok=True)
 		nomeArquivo = os.path.basename(origem)
 		destino = os.path.join(self.bibliasDir, nomeArquivo)
@@ -370,8 +465,7 @@ class NotesManager:
 					if isinstance(n, dict) and {"livro", "capitulo", "nota"} <= set(n.keys())
 				]
 				return data
-			with open(self.path, "w", encoding="utf-8") as f:
-				json.dump([], f, ensure_ascii=False, indent=2)
+			salvar_json_seguro(self.path, [])
 			return []
 		except Exception:
 			return []
@@ -392,8 +486,7 @@ class NotesManager:
 
 	def _save(self):
 		try:
-			with open(self.path, "w", encoding="utf-8") as f:
-				json.dump(self.notas, f, ensure_ascii=False, indent=2)
+			salvar_json_seguro(self.path, self.notas)
 		except Exception as e:
 			if ui:
 				ui.message(f"Erro ao salvar notas da versão {self.versao}: {e}")
@@ -423,6 +516,141 @@ def normalizar(txt):
 		c for c in unicodedata.normalize('NFD', txt)
 		if unicodedata.category(c) != 'Mn'
 	).lower()
+
+# ------------------------------------------------------------------ devocional
+# O devocional do dia vem do site da Rádio Maior Amor, pelo mesmo núcleo do
+# complemento "Devocional RMA" do NVDA (openBibleLib/devocional_rma.py).
+
+def _versao_do_addon():
+	try:
+		return addonHandler.getCodeAddon().manifest["version"]
+	except Exception:
+		return ""
+
+
+if devocional_rma is not None:
+	devocional_rma.AGENTE = "OpenBible-NVDA/" + _versao_do_addon()
+
+# Outras formas comuns de escrever o nome de um livro, já normalizadas
+# (sem acentos, sem espaços, minúsculas).
+_APELIDOS_LIVROS = {
+	"salmo": "Sl", "cantares": "Ct", "cantico": "Ct", "canticodoscanticos": "Ct",
+	"cantaresdesalomao": "Ct", "canticodesalomao": "Ct", "canticosdesalomao": "Ct",
+	"revelacao": "Ap", "apocalipsedejoao": "Ap", "atosdosapostolos": "At",
+	"miqueias": "Mq", "oseas": "Os", "abdias": "Ob", "baruque": "Br",
+	"sabedoriadesalomao": "Sb", "lamentacoesdejeremias": "Lm", "eclesiastico": "Eclo",
+	"sirac": "Eclo", "eclesiasticoousirac": "Eclo",
+}
+_ORDINAIS = {"i": "1", "ii": "2", "iii": "3", "primeiro": "1", "primeira": "1",
+	"segundo": "2", "segunda": "2", "terceiro": "3", "terceira": "3"}
+
+
+def _chave_livro(nome):
+	"""'1ª Coríntios', 'I Coríntios', '1 Corintios' e '1Coríntios' viram
+	todos '1corintios'."""
+	t = unicodedata.normalize("NFD", str(nome or ""))
+	t = "".join(c for c in t if unicodedata.category(c) != "Mn").lower()
+	t = re.sub(r"[ºª°\.]", " ", t)
+	partes = t.split()
+	if partes and partes[0] in _ORDINAIS:
+		partes[0] = _ORDINAIS[partes[0]]
+	return "".join(partes)
+
+
+def resolver_referencia_devocional(referencia, bible_tree):
+	"""Transforma 'Josué 1:9' (ou 'João 3:16-18', 'Salmos 23:1,4') em
+	(sigla, capítulo, [versículos]) conferindo se existem na versão aberta.
+	Devolve None se não reconhecer — aí o botão "Ir para o versículo"
+	simplesmente não aparece."""
+	achado = re.match(r"^\s*(.+?)\s*(\d+)\s*[:\.]\s*([\d\s,\-–]+)\s*$", str(referencia or ""))
+	if not achado:
+		return None
+	nome, cap, trecho = achado.group(1), int(achado.group(2)), achado.group(3)
+	# Livro: primeiro a sigla exata, depois o nome, depois os apelidos.
+	sigla = next((sg for sg in NOMES_LIVROS if sg.lower() == nome.strip().lower()), None)
+	if sigla is None:
+		chave = _chave_livro(nome)
+		for sg, nm in NOMES_LIVROS.items():
+			if _chave_livro(nm) == chave:
+				sigla = sg
+				break
+		if sigla is None:
+			sigla = _APELIDOS_LIVROS.get(chave)
+	if sigla is None or sigla not in bible_tree or cap not in bible_tree[sigla]:
+		return None
+	existentes = {v["versiculo"] for v in bible_tree[sigla][cap]}
+	versos = []
+	for parte in re.split(r"\s*,\s*", trecho.strip()):
+		if not parte:
+			continue
+		faixa = re.split(r"\s*[-–]\s*", parte)
+		try:
+			inicio = int(faixa[0])
+			fim = int(faixa[-1]) if len(faixa) > 1 and faixa[-1] else inicio
+		except ValueError:
+			continue
+		for n in range(inicio, min(fim, inicio + 200) + 1):
+			if n in existentes and n not in versos:
+				versos.append(n)
+	if not versos:
+		return None
+	return sigla, cap, versos
+
+
+class DialogoDevocional(wx.Dialog):
+	"""Janela do devocional, no mesmo jeito do complemento do NVDA: texto
+	somente leitura, um parágrafo por linha (cada seta lê um parágrafo
+	inteiro), e os botões Ir para o versículo, Ler no site e Fechar."""
+
+	ID_IR_VERSICULO = wx.NewIdRef()
+
+	def __init__(self, parent, dev, alvo_versiculo):
+		super().__init__(parent, title="Devocional do dia",
+			style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+		principal = wx.BoxSizer(wx.VERTICAL)
+		principal.Add(wx.StaticText(self, label="Devocional do dia:"), 0, wx.LEFT | wx.RIGHT | wx.TOP, 10)
+		self.texto = wx.TextCtrl(self, value=devocional_rma.montar_texto(dev), size=(760, 440),
+			style=wx.TE_MULTILINE | wx.TE_READONLY | wx.HSCROLL | wx.TE_NOHIDESEL)
+		# Igual ao complemento: o texto do devocional não vai para a área
+		# de transferência.
+		self.texto.Bind(wx.EVT_TEXT_COPY, lambda e: None)
+		self.texto.Bind(wx.EVT_TEXT_CUT, lambda e: None)
+		self.texto.Bind(wx.EVT_KEY_DOWN, self._aoTeclar)
+		principal.Add(self.texto, 1, wx.EXPAND | wx.ALL, 10)
+		botoes = wx.BoxSizer(wx.HORIZONTAL)
+		if alvo_versiculo:
+			self.botaoVersiculo = wx.Button(self, self.ID_IR_VERSICULO, label="Ir para o &versículo")
+			botoes.Add(self.botaoVersiculo, 0, wx.RIGHT, 10)
+			self.botaoVersiculo.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(self.ID_IR_VERSICULO))
+		self.botaoSite = wx.Button(self, label="Ler no &site")
+		self.botaoFechar = wx.Button(self, wx.ID_CLOSE, label="&Fechar")
+		botoes.Add(self.botaoSite, 0, wx.RIGHT, 10)
+		botoes.Add(self.botaoFechar, 0)
+		principal.Add(botoes, 0, wx.ALIGN_RIGHT | wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
+		self.botaoSite.Bind(wx.EVT_BUTTON, self._abrirSite)
+		self.botaoFechar.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_CLOSE))
+		self.SetEscapeId(wx.ID_CLOSE)
+		self.SetSizerAndFit(principal)
+		self.CentreOnParent()
+		self.texto.SetInsertionPoint(0)
+		self.texto.SetFocus()
+
+	def _abrirSite(self, evt):
+		try:
+			webbrowser.open(devocional_rma.URL_PAGINA)
+		except Exception:
+			wx.MessageBox("Não foi possível abrir o navegador. O endereço é:\n\n" + devocional_rma.URL_PAGINA,
+				"Devocional do dia", wx.OK | wx.ICON_INFORMATION, self)
+
+	def _aoTeclar(self, evt):
+		tecla = evt.GetKeyCode()
+		copiar = evt.ControlDown() and tecla in (ord("C"), ord("X"), wx.WXK_INSERT)
+		recortar = evt.ShiftDown() and tecla == wx.WXK_DELETE
+		if copiar or recortar:
+			return
+		evt.Skip()
+
+
 
 class ListaWrapper(wx.ListCtrl):
 	def __init__(self, parent, name="Lista de seleção"):
@@ -587,6 +815,8 @@ class BibliaFrame(wx.Frame):
 		miAbrirFavoritos = menuArquivo.Append(wx.ID_ANY, "&Abrir favoritos\tCtrl+Shift+F", "Abrir favoritos (em qualquer janela)")
 		miMarcarLido = menuArquivo.Append(wx.ID_ANY, "Marcar/Desmarcar capítulo como lido\tCtrl+M", "Alternar status de leitura do capítulo atual")
 		miListarLidos = menuArquivo.Append(wx.ID_ANY, "Listar capítulos lidos\tCtrl+Shift+M", "Exibir histórico de capítulos lidos")
+		miDevocional = menuArquivo.Append(wx.ID_ANY, "&Devocional do dia\tCtrl+D",
+			"Mostra o devocional do dia da Rádio Maior Amor")
 		miGerenciarBiblias = menuArquivo.Append(wx.ID_ANY, "&Gerenciar Bíblias...\tCtrl+G", "Abrir o gerenciador de versões da Bíblia")
 		menuArquivo.AppendSeparator()
 		miBackup = menuArquivo.Append(wx.ID_ANY, "Backup e Restauração\tCtrl+B", "Salvar ou restaurar configurações do usuário")
@@ -605,6 +835,12 @@ class BibliaFrame(wx.Frame):
 		miAumentarFonte = menuExib.Append(wx.ID_ANY, "Aumentar fonte\tCtrl++", "Aumentar tamanho da fonte da leitura")
 		miDiminuirFonte = menuExib.Append(wx.ID_ANY, "Diminuir fonte\tCtrl+-", "Diminuir tamanho da fonte da leitura")
 		self.miTemaEscuro = menuExib.AppendCheckItem(wx.ID_ANY, "Tema escuro", "Alternar tema escuro/claro")
+		self.miMostrarNumeros = menuExib.AppendCheckItem(wx.ID_ANY, "Mostrar número dos versículos",
+			"Exibir ou ocultar o número na frente de cada versículo")
+		self.miMostrarNumeros.Check(self.configManager.get_mostrar_numeros_versiculos())
+		self.miMostrarDevocional = menuExib.AppendCheckItem(wx.ID_ANY, "Mostrar devocional do dia ao abrir",
+			"Mostra o devocional do dia na primeira vez que o Open Bible é aberto em cada dia")
+		self.miMostrarDevocional.Check(self.configManager.get_mostrar_devocional())
 		self.miTemaEscuro.Check(self.configManager.get_tema_escuro())
 		menuExib.AppendSeparator()
 		self.miFalarAoIniciar = menuExib.AppendCheckItem(wx.ID_ANY, "Mostrar versículo ao iniciar", "Lê um versículo aleatório dos seus favoritos ao iniciar o NVDA")
@@ -622,6 +858,8 @@ class BibliaFrame(wx.Frame):
 
 		menuAjuda = wx.Menu()
 		miVisitarSite = menuAjuda.Append(wx.ID_ANY, "&Github", "Abre o repositório do Open Bible no GitHub no navegador")
+		miColabore = menuAjuda.Append(wx.ID_ANY, "C&olabore com o desenvolvedor",
+			"Abre no navegador a página para apoiar o desenvolvimento do Open Bible")
 		miSobre = menuAjuda.Append(wx.ID_ABOUT, "&Sobre", "Sobre Open Bible")
 
 		menuBar.Append(menuArquivo, "&Arquivo")
@@ -656,14 +894,19 @@ class BibliaFrame(wx.Frame):
 		navSizer.Add(self._listaBox, 1, wx.EXPAND | wx.ALL, 8)
 
 		self.btnSizer = wx.BoxSizer(wx.VERTICAL)
+		# ATENÇÃO À ORDEM: no Windows, o Tab percorre os botões na ordem em
+		# que são CRIADOS, e não na ordem em que aparecem na tela. Por isso
+		# os botões do versículo são criados primeiro: saindo da lista com
+		# Tab, a pessoa chega direto em Copiar e Notas, e só depois na
+		# navegação entre capítulos e livros.
+		self.btnCopiar = wx.Button(mainPanel, label="Copiar Seleção/Versículo")
+		self.btnAdicionarNota = wx.Button(mainPanel, label="Adicionar Nota")
+		self.btnRemoverNota = wx.Button(mainPanel, label="Remover Nota")
 		self.btnAnterior = wx.Button(mainPanel, label="Capítulo Anterior")
 		self.btnMarcarLido = wx.Button(mainPanel, label="Marcar capítulo como lido")
 		self.btnProximo = wx.Button(mainPanel, label="Próximo Capítulo")
 		self.btnLivroAnterior = wx.Button(mainPanel, label="Livro Anterior")
 		self.btnProximoLivro = wx.Button(mainPanel, label="Próximo Livro")
-		self.btnCopiar = wx.Button(mainPanel, label="Copiar Seleção/Versículo")
-		self.btnAdicionarNota = wx.Button(mainPanel, label="Adicionar Nota")
-		self.btnRemoverNota = wx.Button(mainPanel, label="Remover Nota")
 		self.btnBuscar = wx.Button(mainPanel, label="Buscar na Bíblia")
 		self.btnFavoritos = wx.Button(mainPanel, label="Favoritos")
 		self.btnPagAnterior = wx.Button(mainPanel, label="Página Anterior")
@@ -686,8 +929,10 @@ class BibliaFrame(wx.Frame):
 			self.btnSizer.Add(boxSizer, 0, wx.EXPAND | wx.ALL, 6)
 			self._gruposBotoes.append((box, boxSizer, list(botoes)))
 
-		_grupo("Navegação", [self.btnLivroAnterior, self.btnAnterior, self.btnProximo, self.btnProximoLivro])
-		_grupo("Ações", [self.btnMarcarLido, self.btnCopiar, self.btnAdicionarNota, self.btnRemoverNota])
+		# Os grupos aparecem na tela na mesma ordem do Tab.
+		_grupo("Versículo", [self.btnCopiar, self.btnAdicionarNota, self.btnRemoverNota])
+		_grupo("Capítulo", [self.btnMarcarLido, self.btnAnterior, self.btnProximo])
+		_grupo("Livro", [self.btnLivroAnterior, self.btnProximoLivro])
 		_grupo("Busca", [self.btnBuscar, self.btnLimparBusca, self.btnPagAnterior, self.btnPagProxima])
 		_grupo("Favoritos", [self.btnFavoritos])
 
@@ -773,6 +1018,10 @@ class BibliaFrame(wx.Frame):
 		self.Bind(wx.EVT_MENU, lambda e: self._ajustarFonte(1), miAumentarFonte)
 		self.Bind(wx.EVT_MENU, lambda e: self._ajustarFonte(-1), miDiminuirFonte)
 		self.Bind(wx.EVT_MENU, self._onToggleDarkMode, self.miTemaEscuro)
+		self.Bind(wx.EVT_MENU, self._onToggleNumerosVersiculos, self.miMostrarNumeros)
+		self.Bind(wx.EVT_MENU, lambda e: self.abrirDevocional(), miDevocional)
+		self.Bind(wx.EVT_MENU, self._onToggleMostrarDevocional, self.miMostrarDevocional)
+		self.Bind(wx.EVT_MENU, lambda e: self._abrirColabore(), miColabore)
 
 		self.Bind(wx.EVT_SHOW, self._onShowEnsureFocus)
 		self.Bind(wx.EVT_ACTIVATE, self._onActivateEnsureFocus)
@@ -789,6 +1038,7 @@ class BibliaFrame(wx.Frame):
 			(wx.ACCEL_CTRL | wx.ACCEL_SHIFT, ord('M'), miListarLidos.GetId()),
 			(wx.ACCEL_CTRL, ord('G'), miGerenciarBiblias.GetId()),
 			(wx.ACCEL_CTRL, ord('B'), miBackup.GetId()),
+			(wx.ACCEL_CTRL, ord('D'), miDevocional.GetId()),
 			(wx.ACCEL_ALT, wx.WXK_F4, miFechar.GetId()),
 			(wx.ACCEL_NORMAL, wx.WXK_ESCAPE, miVoltar.GetId()),
 		])
@@ -807,6 +1057,19 @@ class BibliaFrame(wx.Frame):
 		self.CenterOnScreen()
 		self.Show()
 		wx.CallAfter(self._ensureListFocus)
+
+		# Devocional do dia: começa a baixar em segundo plano logo depois
+		# de abrir, e só aparece quando nenhuma outra pergunta estiver na
+		# tela (continuar leitura).
+		self._devocionalEstado = None
+		if devocional_rma is not None:
+			try:
+				self._devocionalEstado = devocional_rma.Estado(os.path.join(NVDA_CONFIG_BASE, "devocional.json"))
+			except Exception:
+				self._devocionalEstado = None
+		self._devocionalBuscando = False
+		self._devocionalAberto = False
+		wx.CallLater(2500, self._devocionalAoIniciar)
 
 		if self.configManager.get_skip_continue_prompt():
 			# Aguarda o NVDA terminar de ler o título "Open Bible – NomeDaVersão".
@@ -950,6 +1213,28 @@ class BibliaFrame(wx.Frame):
 						_ensure_dir(destinoBibliasAbs)  # se falhar aqui, só as bíblias do backup são puladas
 
 						if substituirBiblias:
+							# Antes de apagar qualquer coisa, confere se o
+							# backup tem pelo menos uma Bíblia que abre. Sem
+							# isso, um backup com Bíblias danificadas apagava
+							# a coleção atual e deixava a pessoa sem nenhuma.
+							tem_biblia_utilizavel = False
+							for infoTeste in zfLocal.infolist():
+								nomeTeste = infoTeste.filename.replace("\\", "/")
+								if nomeTeste.split("/")[0].lower() != "biblias" or not nomeTeste.lower().endswith(".json"):
+									continue
+								try:
+									dadosTeste = json.loads(zfLocal.read(infoTeste).decode("utf-8-sig"))
+									if isinstance(dadosTeste, list) and dadosTeste:
+										tem_biblia_utilizavel = True
+										break
+								except Exception:
+									continue
+							if not tem_biblia_utilizavel:
+								raise ValueError(
+									"As Bíblias deste backup não puderam ser abertas. "
+									"Nada foi alterado.")
+
+						if substituirBiblias:
 							# Limpa a coleção atual ANTES de repor — é isso
 							# que torna a restauração uma substituição de
 							# verdade, e não uma soma por cima do que já
@@ -1076,6 +1361,192 @@ class BibliaFrame(wx.Frame):
 		self.configManager.set_tema_escuro(is_checked)
 		msg = "Tema escuro ativado" if is_checked else "Tema claro ativado"
 		wx.CallLater(150, lambda: self.anunciar(msg))
+
+	def _onToggleNumerosVersiculos(self, event):
+		mostrar = self.miMostrarNumeros.IsChecked()
+		self.configManager.set_mostrar_numeros_versiculos(mostrar)
+		# Atualiza na hora a lista de versículos (a que se navega com as
+		# setas), sem perder a posição atual.
+		try:
+			if getattr(self, "nivel", None) == "versiculos" and getattr(self, "_versosLista", None):
+				sel = self.lista.GetSelection()
+				self.lista.Freeze()
+				for i, v in enumerate(self._versosLista):
+					self.lista.SetString(
+						i, self._formatVersoLine(v, any(s is v for s in self._versosSelecionados))
+					)
+				self.lista.Thaw()
+				if sel != wx.NOT_FOUND:
+					self.lista.SetSelection(sel)
+				try:
+					self._renderLeituraCapitulo(
+						self.livroAtual, self.capituloAtual,
+						[self._formatVersoLine(v, any(s is v for s in self._versosSelecionados)) for v in self._versosLista],
+						getattr(self, "_notasLista", []),
+					)
+				except Exception:
+					pass
+		except Exception:
+			pass
+		msg = "Mostrando o número dos versículos" if mostrar else "Ocultando o número dos versículos"
+		wx.CallLater(150, lambda: self.anunciar(msg))
+
+	# ------------------------------------------------------------ devocional
+
+	def _onToggleMostrarDevocional(self, event):
+		ligado = self.miMostrarDevocional.IsChecked()
+		self.configManager.set_mostrar_devocional(ligado)
+		self.anunciar("Devocional do dia ao iniciar " + ("ativado" if ligado else "desativado"))
+
+	def _devocionalAoIniciar(self):
+		if devocional_rma is None or self._devocionalEstado is None:
+			return
+		try:
+			if not self.configManager.get_mostrar_devocional():
+				return
+			hoje = datetime.date.today().isoformat()
+			if self._devocionalEstado.ultima_auto == hoje:
+				return
+		except Exception:
+			return
+		self._buscarDevocional(automatico=True)
+
+	def abrirDevocional(self):
+		"""Ctrl+D ou menu Arquivo: abre o devocional a qualquer hora."""
+		if devocional_rma is None or self._devocionalEstado is None:
+			wx.MessageBox("O devocional do dia não está disponível nesta instalação do Open Bible.",
+				"Devocional do dia", wx.OK | wx.ICON_WARNING, self)
+			return
+		if self._devocionalBuscando or self._devocionalAberto:
+			return
+		hoje = datetime.date.today().isoformat()
+		guardado = self._devocionalEstado.cache_de_hoje(hoje)
+		if guardado and self._devocionalEstado.ultima_contagem == hoje:
+			# Já baixado e contado hoje: abre na hora, mesmo sem internet.
+			self._exibirDevocional(guardado)
+			return
+		self.anunciar("Buscando o devocional do dia...")
+		self._buscarDevocional(automatico=False)
+
+	def _buscarDevocional(self, automatico):
+		self._devocionalBuscando = True
+		hoje = datetime.date.today().isoformat()
+		# Como no complemento: avisa o site para somar uma leitura, uma vez
+		# por dia neste computador, só quando a janela vai mesmo abrir.
+		contar = self._devocionalEstado.ultima_contagem != hoje
+
+		def _tarefa():
+			try:
+				dev = devocional_rma.obter_devocional(contar=contar)
+			except devocional_rma.SemDevocional as e:
+				wx.CallAfter(self._devocionalSemConteudo, automatico, hoje, str(e))
+				return
+			except Exception as e:
+				wx.CallAfter(self._devocionalFalhou, automatico, hoje)
+				return
+			wx.CallAfter(self._devocionalChegou, automatico, hoje, dev, contar)
+
+		threading.Thread(target=_tarefa, daemon=True, name="devocionalOpenBible").start()
+
+	def _devocionalChegou(self, automatico, hoje, dev, contou):
+		self._devocionalBuscando = False
+		est = self._devocionalEstado
+		if contou and dev.get("fonte") == "api":
+			est.ultima_contagem = hoje
+		est.guardar(dev, hoje)
+		self._exibirDevocional(dev, automatico=automatico)
+
+	def _devocionalSemConteudo(self, automatico, hoje, mensagem):
+		self._devocionalBuscando = False
+		if automatico:
+			# Sem devocional hoje: não incomoda e não tenta de novo hoje.
+			self._devocionalEstado.ultima_auto = hoje
+			self._devocionalEstado.salvar()
+		else:
+			wx.MessageBox(mensagem, "Devocional do dia", wx.OK | wx.ICON_INFORMATION, self)
+
+	def _devocionalFalhou(self, automatico, hoje):
+		self._devocionalBuscando = False
+		if automatico:
+			# Sem internet ao abrir: fica em silêncio. Tenta de novo na
+			# próxima vez que o programa for aberto hoje.
+			return
+		guardado = self._devocionalEstado.cache_de_hoje(hoje)
+		if guardado:
+			self._exibirDevocional(guardado)
+			return
+		wx.MessageBox("Não foi possível baixar o devocional do dia. Verifique a conexão com a internet.",
+			"Devocional do dia", wx.OK | wx.ICON_WARNING, self)
+
+	def _haJanelaModalAberta(self):
+		for janela in list(wx.GetTopLevelWindows()):
+			if janela is not self and isinstance(janela, wx.Dialog) and janela.IsShown() and janela.IsModal():
+				return True
+		return False
+
+	def _exibirDevocional(self, dev, automatico=False, tentativas=0):
+		# Na abertura, espera a pergunta de continuar a leitura ou o aviso
+		# de atualização serem respondidos antes de mostrar o devocional.
+		# IsActive: também espera a pessoa voltar para o Open Bible, se ela
+		# tiver ido para outro programa, e não abre por cima de uma
+		# mensagem do Windows que esteja na tela.
+		if automatico and (self._haJanelaModalAberta() or not self.IsShown() or not self.IsActive()):
+			if tentativas < 600:  # até uns 7 minutos esperando
+				wx.CallLater(700, self._exibirDevocional, dev, True, tentativas + 1)
+			return
+		if self._devocionalAberto:
+			return
+		hoje = datetime.date.today().isoformat()
+		# Abrir à mão também conta: não abre de novo sozinho mais tarde.
+		self._devocionalEstado.ultima_auto = hoje
+		self._devocionalEstado.salvar()
+		self._pararLeituraSeAtiva()
+		alvo = resolver_referencia_devocional(dev.get("referencia"), self.bibleManager.bible_tree)
+		self._devocionalAberto = True
+		try:
+			dlg = DialogoDevocional(self, dev, alvo)
+			resposta = dlg.ShowModal()
+			dlg.Destroy()
+		finally:
+			self._devocionalAberto = False
+		if resposta == DialogoDevocional.ID_IR_VERSICULO and alvo:
+			self._irParaVersiculosDevocional(*alvo)
+		else:
+			wx.CallAfter(self._ensureListFocus)
+
+	def _irParaVersiculosDevocional(self, sigla, cap, versos):
+		self._push_navigation_state()
+		self.mostrarVersiculos(sigla, cap)
+		posicoes = [i for i, v in enumerate(self._versosLista) if v["versiculo"] in versos]
+		if not posicoes:
+			return
+		if len(posicoes) > 1:
+			# Um trecho (ex.: 16 a 18): já deixa todos selecionados, para
+			# copiar ou gerar imagem direto.
+			self._versosSelecionados = [self._versosLista[i] for i in posicoes]
+			for i in posicoes:
+				try:
+					self.lista.SetString(i, self._formatVersoLine(self._versosLista[i], True))
+				except Exception:
+					pass
+		pos = posicoes[0]
+		self.lista.SetSelection(pos)
+		self.lista.EnsureVisible(pos)
+		self.lista.SetFocus()
+		v = self._versosLista[pos]
+		self.anunciar(f"{v['versiculo']}: {v['texto']}")
+
+	def _abrirColabore(self):
+		"""Abre a página de colaboração no navegador padrão. Só acontece
+		quando a pessoa escolhe a opção — nada de avisos automáticos."""
+		try:
+			webbrowser.open(URL_COLABORE)
+			self.anunciar("Abrindo a página de colaboração no navegador.")
+		except Exception:
+			wx.MessageBox(
+				"Não consegui abrir o navegador. O endereço é:\n\n" + URL_COLABORE,
+				"Colabore com o desenvolvedor", wx.OK | wx.ICON_INFORMATION)
+
 
 	def _onTogglePerguntarContinuar(self, event):
 		perguntar = self.miPerguntarContinuar.IsChecked()
@@ -1243,6 +1714,9 @@ class BibliaFrame(wx.Frame):
 			"copie textos, crie favoritos e anotações — tudo pelo teclado "
 			"e com suporte a leitores de tela.\n\n"
 			"Pressione F1 para ver a lista completa de atalhos.\n\n"
+			"O Open Bible é gratuito. Se ele faz diferença para você e "
+			"quiser ajudar a mantê-lo, use a opção Colabore com o "
+			"desenvolvedor, no menu Ajuda.\n\n"
 			"Faça bom proveito, e que Deus te abençoe!"
 		)
 		dlg = wx.MessageDialog(self, info, "Sobre o Open Bible", wx.OK | wx.ICON_INFORMATION)
@@ -1294,6 +1768,7 @@ class BibliaFrame(wx.Frame):
 			("Ctrl+Shift+M", "Listar capítulos lidos"),
 			("Ctrl+G", "Gerenciar Bíblias"),
 			("Ctrl+B", "Backup e Restauração"),
+			("Ctrl+D", "Devocional do dia (Rádio Maior Amor)"),
 			("Ctrl+T", "Alternar versão"),
 			("Ctrl++", "Aumentar fonte"),
 			("Ctrl+-", "Diminuir fonte"),
@@ -1606,6 +2081,12 @@ class BibliaFrame(wx.Frame):
 			grupo_tem_botao_visivel = any(b in visible_set for b in botoes)
 			self.btnSizer.Show(boxSizer, show=grupo_tem_botao_visivel, recursive=True)
 
+		# Mostrar a caixa com recursive=True reexibe TODOS os botões dela,
+		# inclusive os que acabaram de ser escondidos. Aqui cada botão volta
+		# ao estado certo depois de as caixas serem ajustadas.
+		for btn in all_buttons:
+			btn.Show(btn in visible_set)
+
 		self.btnSizer.Layout()
 
 	def mostrarLivros(self, announce=True):
@@ -1698,8 +2179,15 @@ class BibliaFrame(wx.Frame):
 		return f"✓{versoNum}"
 
 	def _formatVersoLine(self, v, marcado=False):
-		prefixoSel = (self._marcadorSelecao(v['versiculo']) + " ") if marcado else ""
-		return f"{prefixoSel}{v['versiculo']}: {v['texto']}"
+		mostrar = self.configManager.get_mostrar_numeros_versiculos()
+		if marcado:
+			marca = self._marcadorSelecao(v['versiculo']) if mostrar else "✓"
+			prefixoSel = marca + " "
+		else:
+			prefixoSel = ""
+		if mostrar:
+			return f"{prefixoSel}{v['versiculo']}: {v['texto']}"
+		return f"{prefixoSel}{v['texto']}"
 
 	def _renderLeituraCapitulo(self, livro, capitulo, linhas_versos, notasCap):
 		try:
@@ -1728,8 +2216,17 @@ class BibliaFrame(wx.Frame):
 			self.txtLeitura.AppendText(NOMES_LIVROS.get(livro, livro) + f" {capitulo}\n\n")
 
 			for linha in linhas_versos:
+				# A linha vem do _formatVersoLine. Com o número ligado, ela
+				# começa por "12: texto" (ou "✓12: texto" se marcada); com o
+				# número desligado, vem só o texto. Só tratamos o começo como
+				# número se ele for mesmo um número de versículo, senão um
+				# texto que contenha ":" seria cortado por engano.
+				prefixo = resto = None
 				if ": " in linha:
-					prefixo, resto = linha.split(": ", 1)
+					possivel, r = linha.split(": ", 1)
+					if re.match(r"^\s*✓?\s*\d+\s*$", possivel):
+						prefixo, resto = possivel, r
+				if prefixo is not None:
 					self.txtLeitura.SetDefaultStyle(estiloNumero)
 					self.txtLeitura.AppendText(prefixo + ": ")
 					self.txtLeitura.SetDefaultStyle(estiloNormal)
@@ -1738,7 +2235,7 @@ class BibliaFrame(wx.Frame):
 					self.txtLeitura.AppendText(resto + "\n\n")
 				else:
 					self.txtLeitura.SetDefaultStyle(estiloNormal)
-					self.txtLeitura.AppendText(linha + "\n")
+					self.txtLeitura.AppendText(linha + "\n\n")
 
 			if notasCap:
 				self.txtLeitura.SetDefaultStyle(estiloNormal)
@@ -1855,7 +2352,12 @@ class BibliaFrame(wx.Frame):
 			return
 
 		if self.nivel == "capitulos":
-			cap = int(self.lista.GetString(idx))
+			# Pega o número pela lista de capítulos, não pelo texto da tela:
+			# um capítulo marcado com Espaço aparece como "✓ 3", e converter
+			# esse texto em número dava erro — o Enter não abria nada.
+			if not (0 <= idx < len(self.capitulos)):
+				return
+			cap = self.capitulos[idx]
 			self._ultimoCapituloSelecionado = cap
 			self.mostrarVersiculos(self.livroAtual, cap)
 			return
@@ -2702,10 +3204,13 @@ class BibliaFrame(wx.Frame):
 					self._ultimoFiltroLivro = filtroLivroKey
 					if ignorarAcento:
 						termoBase = normalizar(termo)
-						def textoProcessado(t): return normalizar(t)
+						cacheNormalizado = self.bibleManager.textos_normalizados()
+						def textoProcessado(v):
+							t = cacheNormalizado.get(id(v))
+							return t if t is not None else normalizar(v["texto"])
 					else:
 						termoBase = termo
-						def textoProcessado(t): return t
+						def textoProcessado(v): return v["texto"]
 					if palavraInteira:
 						padrao = re.compile(rf"\b{re.escape(termoBase)}\b", re.IGNORECASE)
 					else:
@@ -2729,7 +3234,7 @@ class BibliaFrame(wx.Frame):
 							if count_check % 3000 == 0:
 								wx.SafeYield()
 							count_check += 1
-							if padrao.search(textoProcessado(v["texto"])):
+							if padrao.search(textoProcessado(v)):
 								resultados.append(v)
 					except Exception:
 						if ui:
@@ -2756,6 +3261,8 @@ class BibliaFrame(wx.Frame):
 
 		if self.nivel == "capitulos":
 			caps = self.capitulos
+			if not caps:
+				return
 			nomeLivro = NOMES_LIVROS.get(self.livroAtual, self.livroAtual)
 			prompt = f"{nomeLivro} — Digite o número do capítulo (1–{caps[-1]}):"
 		else:
@@ -3291,6 +3798,9 @@ class BibliaFrame(wx.Frame):
 		if ctrl and not shift and not alt and keyCode == ord('G'):
 			self.abrirGerenciadorBiblias()
 			return
+		if ctrl and not shift and not alt and keyCode == ord('D'):
+			self.abrirDevocional()
+			return
 		if ctrl and not shift and not alt and keyCode == ord('B'):
 			self.abrirDialogoBackup(None)
 			return
@@ -3727,11 +4237,11 @@ class BibliaFrame(wx.Frame):
 		self.btnFavoritos.Enable()
 
 		botoesVisiveis = [
-			self.btnAnterior, self.btnProximo, self.btnMarcarLido,
-			self.btnCopiar, self.btnAdicionarNota, self.btnRemoverNota
+			self.btnCopiar, self.btnAdicionarNota, self.btnRemoverNota,
+			self.btnMarcarLido, self.btnAnterior, self.btnProximo,
 		]
 		if primeiroCapitulo and temLivroAnterior:
-			botoesVisiveis.insert(0, self.btnLivroAnterior)
+			botoesVisiveis.append(self.btnLivroAnterior)
 		if ultimoCapitulo and temProximoLivro:
 			botoesVisiveis.append(self.btnProximoLivro)
 		self._updateVisibleButtons(botoesVisiveis)
@@ -3820,12 +4330,10 @@ class BibliaFrame(wx.Frame):
 		hbox = wx.BoxSizer(wx.HORIZONTAL)
 		btnImportar = wx.Button(dlg, label="Importar JSON...")
 		btnRemover = wx.Button(dlg, label="Remover versão")
-		btnBaixar = wx.Button(dlg, label="Baixar Bíblias")
 		btnTornarPadrao = wx.Button(dlg, label="Tornar padrão")
 		btnFechar = wx.Button(dlg, wx.ID_CLOSE, "Fechar")
 		hbox.Add(btnImportar, 0, wx.ALL, 5)
 		hbox.Add(btnRemover, 0, wx.ALL, 5)
-		hbox.Add(btnBaixar, 0, wx.ALL, 5)
 		hbox.Add(btnTornarPadrao, 0, wx.ALL, 5)
 		hbox.AddStretchSpacer()
 		hbox.Add(btnFechar, 0, wx.ALL, 5)
@@ -3902,8 +4410,11 @@ class BibliaFrame(wx.Frame):
 				return
 			versao = lst.GetString(idx)
 			try:
-				self.configManager.set_version(versao)
+				# Carrega ANTES de gravar como padrão: se a Bíblia estiver
+				# danificada, a escolha não fica salva e o Open Bible não
+				# tenta abrir uma versão quebrada na próxima vez.
 				biblia = self.bibleManager.carregar(versao)
+				self.configManager.set_version(versao)
 				nm = NotesManager(versao)
 				self.biblia = biblia
 				self.notas = nm.all()
@@ -3921,7 +4432,6 @@ class BibliaFrame(wx.Frame):
 
 		btnImportar.Bind(wx.EVT_BUTTON, onImportar)
 		btnRemover.Bind(wx.EVT_BUTTON, onRemover)
-		btnBaixar.Bind(wx.EVT_BUTTON, lambda e: webbrowser.open("https://openbible.com.br/windows/biblias/"))
 		btnTornarPadrao.Bind(wx.EVT_BUTTON, onTornarPadrao)
 		btnFechar.Bind(wx.EVT_BUTTON, lambda e: dlg.Close())
 
@@ -4030,42 +4540,23 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 						vbox = wx.BoxSizer(wx.VERTICAL)
 
 						lbl = wx.StaticText(dlg, label=(
-							"Nenhuma B\u00edblia foi encontrada na pasta do addon.\n\n"
-							"Para usar o Open Bible voc\u00ea precisa baixar ao menos\n"
-							"um arquivo de B\u00edblia (.json) e import\u00e1-lo pelo\n"
-							"Gerenciador de B\u00edblias (Ctrl+G).\n\n"
-							"Deseja abrir a p\u00e1gina de B\u00edblias para baixar agora?"
+							"Nenhuma B\u00edblia foi encontrada na pasta do complemento.\n\n"
+							"As B\u00edblias v\u00eam junto com o Open Bible. Reinstale o\n"
+							"complemento, ou importe um arquivo de B\u00edblia (.json)\n"
+							"pelo Gerenciador de B\u00edblias (Ctrl+G)."
 						))
 						vbox.Add(lbl, 0, wx.ALL, 14)
 
-						hbox = wx.BoxSizer(wx.HORIZONTAL)
-						btnSim = wx.Button(dlg, wx.ID_YES, "Sim, baixar agora")
-						btnNao = wx.Button(dlg, wx.ID_NO, "N\u00e3o")
-						btnSim.SetDefault()
-						hbox.Add(btnSim, 0, wx.ALL, 5)
-						hbox.Add(btnNao, 0, wx.ALL, 5)
-						vbox.Add(hbox, 0, wx.ALIGN_RIGHT | wx.ALL, 5)
+						btnOk = wx.Button(dlg, wx.ID_OK, "OK")
+						btnOk.SetDefault()
+						vbox.Add(btnOk, 0, wx.ALIGN_RIGHT | wx.ALL, 5)
 
 						dlg.SetSizerAndFit(vbox)
 						dlg.CenterOnScreen()
+						dlg.SetEscapeId(wx.ID_OK)
 
-						def _onSim(e): dlg.EndModal(wx.ID_YES)
-						def _onNao(e): dlg.EndModal(wx.ID_NO)
-						btnSim.Bind(wx.EVT_BUTTON, _onSim)
-						btnNao.Bind(wx.EVT_BUTTON, _onNao)
-
-						def _charHook(e):
-							if e.GetKeyCode() == wx.WXK_ESCAPE:
-								dlg.EndModal(wx.ID_NO)
-								return
-							e.Skip()
-						dlg.Bind(wx.EVT_CHAR_HOOK, _charHook)
-
-						res = dlg.ShowModal()
+						dlg.ShowModal()
 						dlg.Destroy()
-
-						if res == wx.ID_YES:
-							webbrowser.open("https://openbible.com.br/windows/biblias/")
 
 
 						self._frame = BibliaFrame([], [], bm, NotesManager(""), None, cm, favm)
@@ -4081,18 +4572,32 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 				wx.CallAfter(_mostrar_aviso_sem_biblia)
 				return
 
-			versao = cm.get_version()
-			if not versao:
-				nomes = bm.listar_nomes()
-				versao = nomes[0]
-				cm.set_version(versao)
-
-			try:
-				biblia = bm.carregar(versao)
-			except Exception as e:
-				biblia = []
+			# Tenta a versão padrão e, se ela não existir mais ou não abrir
+			# (arquivo apagado, renomeado ou danificado), passa para a
+			# próxima disponível. Antes, nesse caso o Open Bible abria com a
+			# lista de livros vazia, sem explicar nada.
+			nomes = bm.listar_nomes()
+			versao_config = cm.get_version()
+			candidatas = ([versao_config] if versao_config in nomes else []) + \
+				[n for n in nomes if n != versao_config]
+			versao = None
+			biblia = []
+			for candidata in candidatas:
+				try:
+					biblia = bm.carregar(candidata)
+					versao = candidata
+					break
+				except Exception:
+					continue
+			if versao is None:
+				versao = candidatas[0] if candidatas else ""
 				if ui:
-					ui.message(f"Erro ao carregar versão '{versao}': {e}")
+					ui.message("Open Bible: não foi possível abrir nenhuma Bíblia. Reinstale o complemento.")
+			elif versao != versao_config:
+				cm.set_version(versao)
+				if versao_config and ui:
+					wx.CallLater(2500, ui.message,
+						f"A versão {versao_config} não pôde ser aberta. Abrindo {versao}.")
 
 			nm = NotesManager(versao)
 			notas = nm.all()

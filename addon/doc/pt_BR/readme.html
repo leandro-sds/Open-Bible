@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="stylesheet" type="text/css" href="../style.css" media="screen">
-<title>Open Bible 2026.08.26</title>
+<title>Open Bible 2026.12.23</title>
 </head>
 <body>
 <h1>Open Bible</h1>
@@ -25,18 +25,17 @@ Suporte a múltiplas versões em formato <code>.json</code>, com navegação por
 <li>Reinicie o NVDA se solicitado.</li>
 <li>Pressione <code>Ctrl+Alt+B</code> para abrir o Open Bible.</li>
 </ol>
-<p>Na primeira abertura sem nenhuma Bíblia instalada, o add-on perguntará se deseja abrir o Google Drive para baixar os arquivos de versões.</p>
+<p>O Open Bible já vem com 24 versões da Bíblia, revisadas: não é preciso baixar nada.</p>
 <hr />
-<h2>Adicionar versões da Bíblia</h2>
-<p>O Open Bible usa arquivos <code>.json</code> como fonte de dados. Para adicionar uma versão:</p>
+<h2>Adicionar outras versões da Bíblia</h2>
+<p>Além das versões que já vêm com o Open Bible, você pode importar outras em formato <code>.json</code>:</p>
 <ol>
 <li>Abra o Open Bible (<code>Ctrl+Alt+B</code>).</li>
 <li>Pressione <code>Ctrl+G</code> para abrir o Gerenciador de Bíblias.</li>
-<li>Clique em <strong>Importar JSON</strong> e selecione o arquivo baixado.</li>
+<li>Clique em <strong>Importar JSON</strong> e selecione o arquivo.</li>
 <li>A versão será carregada automaticamente.</li>
 </ol>
-<p><strong>Arquivos disponíveis:</strong> <a href="https://drive.google.com/drive/folders/1THS2L9GiCx_rWWCJ23JGh3Ws7qVup0uE?usp=sharing">Google Drive – Bíblias Open Bible</a></p>
-<p>Exemplos de nomes de arquivo: <code>01_ACF.json</code>, <code>02_NVI.json</code>.</p>
+<p>O arquivo precisa ser uma lista de versículos, cada um com livro, capítulo, versículo e texto. Exemplos de nomes de arquivo: <code>01_ACF.json</code>, <code>02_NVI.json</code>.</p>
 <hr />
 <h2>Navegação</h2>
 <p>A navegação segue a hierarquia: <strong>Livros → Capítulos → Versículos</strong>.</p>
@@ -50,7 +49,8 @@ Suporte a múltiplas versões em formato <code>.json</code>, com navegação por
 <hr />
 <h2>Recursos</h2>
 <ul>
-<li><strong>Múltiplas versões:</strong> carregue e alterne entre versões da Bíblia (<code>Ctrl+T</code>).</li>
+<li><strong>Múltiplas versões:</strong> 24 versões revisadas já incluídas; alterne entre elas com <code>Ctrl+T</code>.</li>
+<li><strong>Devocional do dia:</strong> em parceria com a Rádio Maior Amor, o devocional do dia aparece na primeira vez que o Open Bible é aberto em cada dia (pode ser desligado no menu Exibição) e abre a qualquer hora com <code>Ctrl+D</code> ou pelo menu Arquivo.</li>
 <li><strong>Pesquisa:</strong> busca por palavra ou frase em toda a Bíblia ou em um livro específico, com opção de palavra inteira e ignorar acentos (<code>Ctrl+P</code>).</li>
 <li><strong>Ir para referência:</strong> navegue diretamente para qualquer referência bíblica, ex.: <code>Jo 3:16</code> (<code>Ctrl+R</code>).</li>
 <li><strong>Ir para número:</strong> vá diretamente a um capítulo ou versículo pelo número (<code>F5</code>).</li>
@@ -63,6 +63,7 @@ Suporte a múltiplas versões em formato <code>.json</code>, com navegação por
 <li><strong>Histórico de leitura:</strong> marque capítulos como lidos e consulte o histórico (<code>Ctrl+M</code> / <code>Ctrl+Shift+M</code>).</li>
 <li><strong>Versículo ao iniciar:</strong> leitura automática de um favorito aleatório ao iniciar o NVDA (configurável em Exibição).</li>
 <li><strong>Tema escuro/claro:</strong> alternância visual pelo menu Exibição.</li>
+<li><strong>Número dos versículos:</strong> mostre ou esconda o número na frente de cada versículo, pelo menu Exibição.</li>
 <li><strong>Ajuste de fonte:</strong> <code>Ctrl++</code> e <code>Ctrl+-</code>.</li>
 <li><strong>Backup e restauração:</strong> salve e restaure configurações, favoritos, notas e histórico em ZIP (<code>Ctrl+B</code>).</li>
 <li><strong>Gerenciador de Bíblias:</strong> importe, remova e defina a versão padrão (<code>Ctrl+G</code>).</li>
@@ -97,6 +98,7 @@ Suporte a múltiplas versões em formato <code>.json</code>, com navegação por
 | <code>Ctrl+T</code> | Alternar para a próxima versão (cíclico) |
 | <code>Ctrl+G</code> | Gerenciar Bíblias |
 | <code>Ctrl+B</code> | Backup e restauração |
+| <code>Ctrl+D</code> | Devocional do dia |
 | <code>Ctrl++</code> / <code>Ctrl+-</code> | Aumentar / diminuir fonte da área de leitura |
 | <code>Alt+F4</code> | Fechar o Open Bible |</p>
 <hr />

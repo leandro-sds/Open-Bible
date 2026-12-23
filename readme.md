@@ -21,22 +21,20 @@ Suporte a múltiplas versões em formato `.json`, com navegação por livro, cap
 3. Reinicie o NVDA se solicitado.
 4. Pressione `Ctrl+Alt+B` para abrir o Open Bible.
 
-Na primeira abertura sem nenhuma Bíblia instalada, o add-on perguntará se deseja abrir o Google Drive para baixar os arquivos de versões.
+O Open Bible já vem com 24 versões da Bíblia, revisadas: não é preciso baixar nada.
 
 ---
 
-## Adicionar versões da Bíblia
+## Adicionar outras versões da Bíblia
 
-O Open Bible usa arquivos `.json` como fonte de dados. Para adicionar uma versão:
+Além das versões que já vêm com o Open Bible, você pode importar outras em formato `.json`:
 
 1. Abra o Open Bible (`Ctrl+Alt+B`).
 2. Pressione `Ctrl+G` para abrir o Gerenciador de Bíblias.
-3. Clique em **Importar JSON** e selecione o arquivo baixado.
+3. Clique em **Importar JSON** e selecione o arquivo.
 4. A versão será carregada automaticamente.
 
-**Arquivos disponíveis:** [Google Drive – Bíblias Open Bible](https://drive.google.com/drive/folders/1THS2L9GiCx_rWWCJ23JGh3Ws7qVup0uE?usp=sharing)
-
-Exemplos de nomes de arquivo: `01_ACF.json`, `02_NVI.json`.
+O arquivo precisa ser uma lista de versículos, cada um com livro, capítulo, versículo e texto. Exemplos de nomes de arquivo: `01_ACF.json`, `02_NVI.json`.
 
 ---
 
@@ -57,7 +55,8 @@ Ao retornar ao índice de livros, um bip curto avisa que o próximo Escape fecha
 
 ## Recursos
 
-- **Múltiplas versões:** carregue e alterne entre versões da Bíblia (`Ctrl+T`).
+- **Múltiplas versões:** 24 versões revisadas já incluídas; alterne entre elas com `Ctrl+T`.
+- **Devocional do dia:** em parceria com a Rádio Maior Amor, o devocional do dia aparece na primeira vez que o Open Bible é aberto em cada dia (pode ser desligado no menu Exibição) e abre a qualquer hora com `Ctrl+D` ou pelo menu Arquivo.
 - **Pesquisa:** busca por palavra ou frase em toda a Bíblia ou em um livro específico, com opção de palavra inteira e ignorar acentos (`Ctrl+P`).
 - **Ir para referência:** navegue diretamente para qualquer referência bíblica, ex.: `Jo 3:16` (`Ctrl+R`).
 - **Ir para número:** vá diretamente a um capítulo ou versículo pelo número (`F5`).
@@ -70,6 +69,7 @@ Ao retornar ao índice de livros, um bip curto avisa que o próximo Escape fecha
 - **Histórico de leitura:** marque capítulos como lidos e consulte o histórico (`Ctrl+M` / `Ctrl+Shift+M`).
 - **Versículo ao iniciar:** leitura automática de um favorito aleatório ao iniciar o NVDA (configurável em Exibição).
 - **Tema escuro/claro:** alternância visual pelo menu Exibição.
+- **Número dos versículos:** mostre ou esconda o número na frente de cada versículo, pelo menu Exibição.
 - **Ajuste de fonte:** `Ctrl++` e `Ctrl+-`.
 - **Backup e restauração:** salve e restaure configurações, favoritos, notas e histórico em ZIP (`Ctrl+B`).
 - **Gerenciador de Bíblias:** importe, remova e defina a versão padrão (`Ctrl+G`).
@@ -106,6 +106,7 @@ Ao retornar ao índice de livros, um bip curto avisa que o próximo Escape fecha
 | `Ctrl+T` | Alternar para a próxima versão (cíclico) |
 | `Ctrl+G` | Gerenciar Bíblias |
 | `Ctrl+B` | Backup e restauração |
+| `Ctrl+D` | Devocional do dia |
 | `Ctrl++` / `Ctrl+-` | Aumentar / diminuir fonte da área de leitura |
 | `Alt+F4` | Fechar o Open Bible |
 

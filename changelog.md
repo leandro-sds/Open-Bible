@@ -5,6 +5,35 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.0.0/).
 
 ---
 
+## [2026.12.23] — 2026-12-23
+
+Traz para o complemento as novidades e correções da versão Windows.
+
+### Adicionado
+
+- **Devocional do dia**, em parceria com a Rádio Maior Amor. Aparece na primeira vez que o Open Bible é aberto em cada dia (opção "Mostrar devocional do dia ao abrir", no menu Exibição) e abre a qualquer hora com `Ctrl+D` ou pelo menu Arquivo. Na janela, cada seta para baixo lê um parágrafo inteiro; os botões são Ir para o versículo, Ler no site e Fechar. Depois de baixado, o devocional do dia abre mesmo sem internet.
+- **Mostrar número dos versículos**, no menu Exibição: mostra ou esconde o número na frente de cada versículo.
+- **Colabore com o desenvolvedor**, no menu Ajuda.
+- **Duas Bíblias novas:** Almeida Revisada Imprensa Bíblica e Tradução do Novo Mundo (edição clássica). Agora são 24 versões.
+
+### Alterado
+
+- **Grande revisão das Bíblias:** versículos que faltavam foram completados; versículos cortados, grudados, fora de lugar ou com número errado foram corrigidos; e foram retirados títulos, referências, notas e sinais que tinham ficado no meio dos textos.
+- **Almeida Corrigida Fiel:** agora com o texto verdadeiro da Almeida Corrigida Fiel. O texto que estava antes com esse nome continua no complemento com o nome certo, Almeida Revisada Imprensa Bíblica.
+- **Botões do versículo primeiro no Tab:** saindo da lista com Tab, os primeiros botões são Copiar, Adicionar Nota e Remover Nota; depois vêm os do capítulo e os do livro.
+- **Gerenciador de Bíblias sem o botão Baixar Bíblias**, que levava ao site antigo. As Bíblias já vêm com o complemento; continua sendo possível importar outras.
+
+### Corrigido
+
+- Favoritos, anotações e configurações agora são gravados de forma segura: não se perdem se o computador desligar no meio da gravação.
+- Se a versão padrão da Bíblia não puder ser aberta, o Open Bible abre outra em vez de ficar com a lista vazia.
+- Enter em capítulo marcado com Espaço não abria o capítulo.
+- Importar um arquivo que não é Bíblia agora é recusado com uma explicação.
+- Restaurar um backup com Bíblias danificadas não apaga mais a coleção atual.
+- Busca sem acentos bem mais rápida a partir da segunda pesquisa.
+
+---
+
 ## [2026.08.26] — 2026-08-26
 
 Revisão geral trazendo a versão NVDA para o mesmo nível de recursos e

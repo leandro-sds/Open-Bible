@@ -27,14 +27,15 @@ addon_info = AddonInfo(
 		"compare versões, marque capítulos como lidos, gerencie favoritos e anotações, e muito mais."
 	),
 	# version
-	addon_version="2026.08.26",
+	addon_version="2026.12.23",
 	# Brief changelog for this version
 	# Translators: what's new content for the add-on version to be shown in the add-on store
 	addon_changelog=_(
-		"Correções de bugs e melhorias de acessibilidade: "
-		"eliminado anúncio indevido ao iniciar, corrigida navegação contínua (Ctrl+L), "
-		"corrigido Ctrl+R (ir para referência), eliminado anúncio duplo de painel, "
-		"adicionado bip ao retornar ao índice de livros."
+		"Novidade: devocional do dia, em parceria com a Rádio Maior Amor (Ctrl+D ou menu Arquivo). "
+		"Grande revisão das Bíblias: 24 versões, com versículos completados e corrigidos. "
+		"Nova opção para mostrar ou esconder o número dos versículos. "
+		"Botões do versículo primeiro no Tab. Favoritos, notas e configurações gravados de forma segura. "
+		"Correções e Colabore com o desenvolvedor no menu Ajuda."
 	),
 	# Author(s)
 	addon_author="Leandro Souza <leandro-sds@github>",
