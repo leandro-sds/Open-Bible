@@ -4452,7 +4452,10 @@ class BibliaFrame(wx.Frame):
 		mantidos — mas NÃO apaga os lembretes configurados. Depois
 		de restaurar, volta para a tela de boas-vindas. As
 		informações ficam em texto fixo, e o NVDA lê o conteúdo
-		do diálogo diretamente ao abrir; o Tab chega aos botões."""
+		do diálogo diretamente ao abrir; o Tab chega aos botões.
+		O foco inicial é o botão "Lembrete", e o botão padrão
+		(Enter) é o "Fechar" — o "Restaurar" nunca é o foco
+		inicial nem o padrão."""
 		pm = self.planManager
 		dia = pm.get_dia_atual()
 		porcentagem = int(dia * 100 / 365)
@@ -4462,8 +4465,13 @@ class BibliaFrame(wx.Frame):
 		# Texto fixo: o NVDA lê as informações diretamente ao
 		# abrir o diálogo, sem precisar navegar com as setas.
 		texto = wx.StaticText(dlg, label=f"Plano de Leitura da Bíblia em 1 Ano\n\nDia {dia} de 365 ({porcentagem}%)\n\nData de início: {inicio}\nData do término: {termino}")
-		btnRestaurar = wx.Button(dlg, label="Restaurar plano para os padrões")
+		# Os botões são criados na ordem do Tab: Lembrete, Restaurar,
+		# Fechar. No wx, o primeiro botão criado é o que recebe o
+		# foco inicial — por isso o Restaurar nunca pode ser criado
+		# primeiro: ele é o botão perigoso (apaga o plano) e um
+		# Enter errado apagaria o progresso.
 		btnLembrete = wx.Button(dlg, label="Lembrete")
+		btnRestaurar = wx.Button(dlg, label="Restaurar plano para os padrões")
 		btnFechar = wx.Button(dlg, label="Fechar")
 		btnFechar.Bind(wx.EVT_BUTTON, lambda e: dlg.EndModal(wx.ID_OK))
 
@@ -4491,6 +4499,11 @@ class BibliaFrame(wx.Frame):
 		dlg.SetSizer(sizer)
 		sizer.Fit(dlg)
 		self._bind_global_shortcuts_to_dialog(dlg)
+		# Foco inicial no Lembrete (primeiro botão, seguro) e botão
+		# padrão no Fechar: o Enter fecha o diálogo e nunca restaura
+		# o plano por acidente.
+		btnFechar.SetDefault()
+		btnLembrete.SetFocus()
 		dlg.ShowModal()
 		dlg.Destroy()
 		if not pm.foi_iniciado():
