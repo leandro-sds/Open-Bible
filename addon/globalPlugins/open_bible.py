@@ -5791,8 +5791,9 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 
 	def _verificarLembretePlano(self, na_carga=False):
 		"""Se algum lembrete do plano está devido (caixa marcada,
-		horário de hoje já passou, dia a ler não concluído, ainda
-		não avisado hoje), mostra a notificação do Windows e
+		horário de hoje já passou, dia a ler é o de hoje e ainda
+		não está concluído, ainda não avisado hoje), mostra a
+		notificação do Windows e
 		anuncia no NVDA, e marca o horário como avisado hoje. Lê
 		o progresso do disco a cada vez, para pegar mudanças
 		feitas na tela do plano sem precisar reiniciar o NVDA.
@@ -5820,13 +5821,13 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			dia = pm.dia_efetivo_atual()
 			if dia is None:
 				return
-			# O aviso é da leitura "de hoje": nunca avisa um dia
-			# cuja data ainda está no futuro (por exemplo, depois
-			# de concluir o dia 360 no dia 26, o dia efetivo é o
-			# 361, de 27 de dezembro — ele só pode avisar amanhã).
-			# Quem está atrasado continua sendo avisado do dia
-			# pendente, cuja data já passou.
-			if pm.data_do_dia(dia) > datetime.date.today():
+			# O aviso é da leitura "de hoje": só avisa o dia cuja
+			# data é hoje — nunca um dia futuro (por exemplo,
+			# depois de concluir o dia 360 no dia 26, o dia
+			# efetivo é o 361, de 27 de dezembro) e nunca um dia
+			# atrasado: o dia atrasado é assunto do botão de
+			# situação ("N dias perdidos"), não do lembrete.
+			if pm.data_do_dia(dia) != datetime.date.today():
 				return
 			agora = datetime.datetime.now().strftime("%H:%M")
 			hoje = datetime.date.today().isoformat()
