@@ -4268,12 +4268,13 @@ class BibliaFrame(wx.Frame):
 		"""Detalhes da situação do plano (botão "Em dia" / "N dias
 		perdidos"): nome do plano, dia atual com a porcentagem,
 		data de início (a data do dia 1) e data do término (a data
-		do dia 365), e o botão "Restaurar plano para os padrões".
-		Restaurar pede confirmação primeiro ("Tem certeza? ..."):
-		apaga o progresso do plano em plano_progresso.json e
-		desmarca os capítulos do plano em capitulos_lidos.json —
-		capítulos lidos fora do plano são mantidos. Depois de
-		restaurar, volta para a tela de boas-vindas."""
+		do dia 365), e os botões "Lembrete" e "Restaurar plano para
+		os padrões". Restaurar pede confirmação primeiro ("Tem
+		certeza? ..."): apaga o progresso do plano em
+		plano_progresso.json e desmarca os capítulos do plano em
+		capitulos_lidos.json — capítulos lidos fora do plano são
+		mantidos — mas NÃO apaga os lembretes configurados. Depois
+		de restaurar, volta para a tela de boas-vindas."""
 		pm = self.planManager
 		dia = pm.get_dia_atual()
 		porcentagem = int(dia * 100 / 365)
@@ -4282,8 +4283,15 @@ class BibliaFrame(wx.Frame):
 		dlg = wx.Dialog(self, title="Situação do plano de leitura")
 		texto = wx.StaticText(dlg, label=f"Plano de Leitura da Bíblia em 1 Ano\n\nDia {dia} de 365 ({porcentagem}%)\n\nData de início: {inicio}\nData do término: {termino}")
 		btnRestaurar = wx.Button(dlg, label="Restaurar plano para os padrões")
+		btnLembrete = wx.Button(dlg, label="Lembrete")
 		btnFechar = wx.Button(dlg, label="Fechar")
 		btnFechar.Bind(wx.EVT_BUTTON, lambda e: dlg.EndModal(wx.ID_OK))
+
+		def _aoLembrete(event):
+			if self._dialogoLembretePlano():
+				self.anunciar("Lembretes do plano salvos.")
+
+		btnLembrete.Bind(wx.EVT_BUTTON, _aoLembrete)
 
 		def _aoRestaurar(event):
 			confirmar = wx.MessageBox("Tem certeza? Isso apaga todo o progresso do plano, volta para o dia 1 e desmarca os capítulos do plano como não lidos.", "Restaurar plano", wx.YES_NO | wx.ICON_WARNING)
@@ -4297,6 +4305,7 @@ class BibliaFrame(wx.Frame):
 		sizer.Add(texto, 0, wx.ALL, 12)
 		sizerBotoes = wx.BoxSizer(wx.HORIZONTAL)
 		sizerBotoes.Add(btnRestaurar, 0, wx.ALL, 6)
+		sizerBotoes.Add(btnLembrete, 0, wx.ALL, 6)
 		sizerBotoes.Add(btnFechar, 0, wx.ALL, 6)
 		sizer.Add(sizerBotoes, 0, wx.ALL | wx.ALIGN_CENTER, 6)
 		dlg.SetSizer(sizer)
@@ -4312,6 +4321,71 @@ class BibliaFrame(wx.Frame):
 			if not pm.foi_iniciado():
 				self._mostrarDetalheDiaPlano(1, anunciar=False)
 
+	def _dialogoLembretePlano(self):
+		"""Configura os lembretes do plano: cada lembrete tem a sua
+		própria caixa para ligar/desligar e o seu horário (HH:MM,
+		por exemplo 08:00). Um lembrete só avisa quando a caixa
+		dele está marcada E tem um horário válido; caixa
+		desmarcada desliga aquele lembrete mesmo com horário
+		digitado. Horário inválido mostra o erro e não salva nada.
+		Devolve True se salvou."""
+		pm = self.planManager
+		hora1, ativo1, hora2, ativo2 = pm.get_lembretes()
+		dlg = wx.Dialog(self, title="Lembrete do plano de leitura")
+		texto = wx.StaticText(dlg, label="O Open Bible avisa na hora da leitura do dia, com uma notificação do Windows e um anúncio do NVDA.\n\nMarque a caixa do lembrete e digite o horário (HH:MM, por exemplo 08:00). Deixe a caixa desmarcada para desligar aquele lembrete.\n\nSe o computador estiver desligado ou o NVDA fechado na hora, o aviso não aparece.")
+		chk1 = wx.CheckBox(dlg, label="Lembrete 1")
+		chk1.SetValue(ativo1)
+		txtHora1 = wx.TextCtrl(dlg, value=hora1)
+		chk2 = wx.CheckBox(dlg, label="Lembrete 2")
+		chk2.SetValue(ativo2)
+		txtHora2 = wx.TextCtrl(dlg, value=hora2)
+		btnSalvar = wx.Button(dlg, label="Salvar")
+		btnCancelar = wx.Button(dlg, label="Cancelar")
+		btnCancelar.Bind(wx.EVT_BUTTON, lambda e: dlg.EndModal(wx.ID_CANCEL))
+
+		def _aoSalvar(event):
+			t1 = txtHora1.GetValue()
+			t2 = txtHora2.GetValue()
+			a1 = chk1.GetValue()
+			a2 = chk2.GetValue()
+			if a1 and not t1.strip():
+				wx.MessageBox("Digite o horário do lembrete 1 (HH:MM, por exemplo 08:00) ou desmarque a caixa dele.", "Lembrete", wx.OK | wx.ICON_ERROR)
+				self.anunciar("Digite o horário do lembrete 1 ou desmarque a caixa dele.")
+				return
+			if a2 and not t2.strip():
+				wx.MessageBox("Digite o horário do lembrete 2 (HH:MM, por exemplo 08:00) ou desmarque a caixa dele.", "Lembrete", wx.OK | wx.ICON_ERROR)
+				self.anunciar("Digite o horário do lembrete 2 ou desmarque a caixa dele.")
+				return
+			try:
+				pm.set_lembretes(t1, a1, t2, a2)
+			except ValueError:
+				wx.MessageBox("Horário inválido. Use o formato HH:MM, de 00:00 a 23:59, por exemplo 08:00.", "Lembrete", wx.OK | wx.ICON_ERROR)
+				self.anunciar("Horário inválido. Use o formato HH:MM, por exemplo 08:00.")
+				return
+			dlg.EndModal(wx.ID_OK)
+
+		btnSalvar.Bind(wx.EVT_BUTTON, _aoSalvar)
+		sizer = wx.BoxSizer(wx.VERTICAL)
+		sizer.Add(texto, 0, wx.ALL, 12)
+		linha1 = wx.BoxSizer(wx.HORIZONTAL)
+		linha1.Add(chk1, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha1.Add(txtHora1, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		sizer.Add(linha1, 0, wx.ALL, 6)
+		linha2 = wx.BoxSizer(wx.HORIZONTAL)
+		linha2.Add(chk2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha2.Add(txtHora2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		sizer.Add(linha2, 0, wx.ALL, 6)
+		sizerBotoes = wx.BoxSizer(wx.HORIZONTAL)
+		sizerBotoes.Add(btnSalvar, 0, wx.ALL, 6)
+		sizerBotoes.Add(btnCancelar, 0, wx.ALL, 6)
+		sizer.Add(sizerBotoes, 0, wx.ALL | wx.ALIGN_CENTER, 6)
+		dlg.SetSizer(sizer)
+		sizer.Fit(dlg)
+		self._bind_global_shortcuts_to_dialog(dlg)
+		resultado = dlg.ShowModal()
+		dlg.Destroy()
+		return resultado == wx.ID_OK
+
 	def mostrarPlano(self, dia=None):
 		"""Tela única do plano: em cima, um popup com os 365 dias
 		(abre, navega com as setas até o dia certo); embaixo, o
@@ -4320,6 +4394,12 @@ class BibliaFrame(wx.Frame):
 		para abrir o dia: escolher no popup já mostra o detalhe.
 		Enter numa leitura abre o capítulo; Esc sai do plano."""
 		self._pararLeituraSeAtiva()
+		# O progresso pode ter mudado fora desta tela (o lembrete
+		# grava "já avisado hoje" no mesmo arquivo): relê do disco.
+		try:
+			self.planManager.recarregar_progresso()
+		except Exception:
+			pass
 		self.nivel = "plano"
 		self._leituraDoPlano = False
 		self._trocarLista(usarListBox=True)
