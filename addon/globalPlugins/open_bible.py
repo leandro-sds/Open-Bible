@@ -435,17 +435,22 @@ def _ligar_saltos_caixa_rolagem(spin, minimo, maximo):
 		pass
 
 
-def _lembretes_devidos(lembrete1, ativo1, lembrete2, ativo2, agora_hhmm, hoje_iso, notificado, dia_concluido):
+def _lembretes_devidos(lembrete1, ativo1, lembrete2, ativo2, agora_hhmm, hoje_iso, notificado, dia_concluido, ignorar_notificado=False):
 	"""Decide quais lembretes disparam agora (função pura, sem wx nem
 	arquivos, para poder testar sem o NVDA). Um lembrete só dispara
 	quando: a caixa dele está marcada, tem um horário válido, o dia
 	atual do plano não está concluído, o horário de hoje já passou
 	(horário <= agora) e esse horário ainda não foi notificado hoje.
+	Com ignorar_notificado=True, o registro de já avisado hoje é
+	ignorado: usado só na verificação única da carga do NVDA, para
+	avisar na abertura mesmo que o horário já tenha tocado hoje.
 	Devolve a lista de horários que devem disparar, na ordem 1 e 2."""
 	if dia_concluido:
 		return []
 	notif = notificado if isinstance(notificado, dict) else {}
-	if notif.get("data") == hoje_iso:
+	if ignorar_notificado:
+		ja = set()
+	elif notif.get("data") == hoje_iso:
 		ja = set(notif.get("horarios") or [])
 	else:
 		ja = set()
@@ -5643,27 +5648,37 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		O intervalo é de 10 segundos (e não de 1 minuto) para o
 		aviso chegar no máximo uns 10 segundos depois da hora
 		marcada — a verificação em si só compara duas strings de
-		hora e o estado do dia, então continua leve."""
+		hora e o estado do dia, então continua leve. A verificação
+		da carga (10 segundos depois de abrir o NVDA) ignora o
+		registro de já avisado hoje: se um horário já passou e o
+		dia não está concluído, avisa na abertura mesmo que esse
+		horário já tenha tocado hoje — o aviso da carga é
+		registrado, então o timer não repete ele."""
 		try:
 			if not (gui and hasattr(gui, "mainFrame") and gui.mainFrame):
 				return
 			self._lembreteTimer = wx.Timer(gui.mainFrame)
 			gui.mainFrame.Bind(wx.EVT_TIMER, self._onLembreteTick, self._lembreteTimer)
 			self._lembreteTimer.Start(10000)
-			wx.CallLater(10000, self._verificarLembretePlano)
+			wx.CallLater(10000, self._verificarLembretePlano, True)
 		except Exception:
 			self._lembreteTimer = None
 
 	def _onLembreteTick(self, event):
 		self._verificarLembretePlano()
 
-	def _verificarLembretePlano(self):
+	def _verificarLembretePlano(self, na_carga=False):
 		"""Se algum lembrete do plano está devido (caixa marcada,
 		horário de hoje já passou, dia atual não concluído, ainda
 		não avisado hoje), mostra a notificação do Windows e
 		anuncia no NVDA, e marca o horário como avisado hoje. Lê
 		o progresso do disco a cada vez, para pegar mudanças
-		feitas na tela do plano sem precisar reiniciar o NVDA."""
+		feitas na tela do plano sem precisar reiniciar o NVDA.
+		Com na_carga=True (a verificação única, 10 segundos depois
+		de abrir o NVDA), o registro de já avisado hoje é
+		ignorado: avisa na abertura mesmo que o horário já tenha
+		tocado hoje. O aviso da carga também é registrado, então
+		o timer não repete ele depois."""
 		try:
 			pm = PlanManager(ReadChaptersManager())
 		except Exception:
@@ -5676,7 +5691,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			hoje = datetime.date.today().isoformat()
 			hora1, ativo1, hora2, ativo2 = pm.get_lembretes()
 			devidos = _lembretes_devidos(hora1, ativo1, hora2, ativo2, agora, hoje,
-				pm.lembrete_notificado_hoje(), pm.dia_concluido(dia))
+				pm.lembrete_notificado_hoje(), pm.dia_concluido(dia), ignorar_notificado=na_carga)
 			for horario in devidos:
 				self._notificarLembretePlano(dia)
 				pm.registrar_lembrete_notificado(horario)
