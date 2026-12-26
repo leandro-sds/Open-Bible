@@ -350,6 +350,25 @@ class PlanManager:
 		self._capitulo_para_dia = {}
 		self._carregar_plano()
 		self._progresso = self._carregar_progresso()
+		# Migração: o dia em que o plano começou (dia_inicial) só
+		# passou a ser guardado depois. Quem já usava o plano antes
+		# disso começou no maior entre o dia guardado e o dia
+		# seguinte ao último dia concluído — assim dias lidos fora do
+		# complemento antes de o plano existir nele não contam como
+		# perdidos, e um número guardado antigo (de quando só olhar
+		# outro dia mudava o dia atual) não vira centenas de dias
+		# perdidos sem sentido.
+		if self._progresso.get("iniciado") and "dia_inicial" not in self._progresso:
+			try:
+				ultimo = 0
+				for n in range(365, 0, -1):
+					if self.dia_concluido(n):
+						ultimo = n
+						break
+				self._progresso["dia_inicial"] = min(max(self.get_dia_atual(), ultimo + 1), 365)
+			except Exception:
+				self._progresso["dia_inicial"] = self.get_dia_atual()
+			self._salvar_progresso()
 
 	def _carregar_plano(self):
 		try:
@@ -410,8 +429,24 @@ class PlanManager:
 			return min(max(n, 1), 365)
 		return 1
 
+	def get_dia_inicial(self):
+		"""Dia em que o plano começou no complemento (1 a 365).
+		É o ponto de partida para contar os dias perdidos."""
+		try:
+			n = int(self._progresso.get("dia_inicial", 0))
+		except Exception:
+			n = 0
+		if 1 <= n <= 365:
+			return n
+		return self.get_dia_atual()
+
 	def set_dia_atual(self, n, iniciado=True):
 		n = min(max(int(n), 1), 365)
+		# Na primeira vez que o plano é iniciado, guarda o dia em
+		# que ele começou: os dias perdidos só contam a partir daí
+		# (dias anteriores foram lidos fora do complemento).
+		if iniciado and not self._progresso.get("iniciado") and "dia_inicial" not in self._progresso:
+			self._progresso["dia_inicial"] = n
 		self._progresso["dia_atual"] = n
 		if iniciado:
 			self._progresso["iniciado"] = True
@@ -436,45 +471,36 @@ class PlanManager:
 				self.set_dia_atual(prox)
 
 	def status_em_dia(self):
-		"""Situação do leitor no plano: "Em dia" se o dia atual do
-		plano está no dia de hoje (ou à frente, ou com o plano todo
-		concluído); "N dia(s) perdido(s)" se o dia atual está atrás
-		do dia de hoje (o plano é por data: dia 1 = 1 de janeiro).
-		Calculado na hora, toda vez que a tela do dia é mostrada —
-		não fica guardado em arquivo nenhum. O dia comparado aqui é
-		SEMPRE o dia atual do leitor (dia_atual), nunca o dia que
-		está sendo visto na tela: só olhar outro dia não muda onde
-		o leitor está.
-		Dois cuidados: (1) antes de o plano ser iniciado, ou sem os
-		dados do plano carregados, não há atraso nenhum para contar
-		— o número guardado vale 1 por padrão e diria centenas de
-		dias perdidos sem sentido; (2) se o dia guardado ficou para
-		trás de dias que já foram lidos por inteiro, o leitor está
-		na verdade além dele — usa-se o último dia concluído + 1."""
+		"""Situação do leitor no plano: "Em dia" ou "N dia(s)
+		perdido(s)".
+		Só contam os dias que o leitor realmente leu: os dias
+		perdidos são os dias INCOMPLETOS entre o dia em que o
+		plano começou no complemento (dia_inicial) e o dia de
+		hoje — o dia de hoje nunca conta como perdido, porque
+		ainda dá para ler. Dias anteriores ao começo do plano
+		foram lidos fora do complemento (no YouVersion) e não
+		contam. Calculado na hora, toda vez que a tela do dia é
+		mostrada — nada fica guardado por causa dele. E o dia
+		comparado aqui nunca é o dia que está sendo visto na
+		tela: só olhar outro dia não muda onde o leitor está.
+		Antes de o plano ser iniciado, ou sem os dados do plano
+		carregados, não há atraso nenhum para contar."""
 		try:
 			hoje = datetime.date.today().timetuple().tm_yday
 		except Exception:
 			return "Em dia"
 		if not self.dias or not self.foi_iniciado():
 			return "Em dia"
-		atual = self.get_dia_atual()
-		# Avança por cima de dias já concluídos: quem já leu o dia
-		# de hoje por inteiro não pode estar "atrasado" por causa
-		# de um número guardado antigo.
-		try:
-			ultimo_concluido = 0
-			for n in range(365, 0, -1):
-				if self.dia_concluido(n):
-					ultimo_concluido = n
-					break
-			if ultimo_concluido + 1 > atual:
-				atual = ultimo_concluido + 1
-		except Exception:
-			pass
-		if atual <= 0 or atual >= hoje:
+		inicio = self.get_dia_inicial()
+		if inicio >= hoje:
 			return "Em dia"
-		n = hoje - atual
-		return "1 dia perdido" if n == 1 else f"{n} dias perdidos"
+		perdidos = 0
+		for n in range(inicio, hoje):
+			if n in self.dias and not self.dia_concluido(n):
+				perdidos += 1
+		if perdidos == 0:
+			return "Em dia"
+		return "1 dia perdido" if perdidos == 1 else f"{perdidos} dias perdidos"
 
 
 def ocultar_pasta(caminho):
@@ -1091,6 +1117,14 @@ class BibliaFrame(wx.Frame):
 		# situação. Só aparece na tela de um dia do plano.
 		self.btnStatusPlano = wx.Button(mainPanel, label="Em dia")
 		self.btnContinuarPlano = wx.Button(mainPanel, label="Continuar")
+		# Escolha do dia do plano: um popup (Choice) com os 365 dias,
+		# em vez da lista com um dia embaixo do outro. Expande, navega
+		# com as setas até o dia certo e mostra o detalhe dele na
+		# mesma tela, sem Enter. Os itens são preenchidos quando o
+		# plano abre (_atualizarItensEscolhaDia).
+		self.escolhaDiaPlano = wx.Choice(mainPanel)
+		self.escolhaDiaPlano.SetMinSize(wx.Size(220, -1))
+		self.escolhaDiaPlano.Bind(wx.EVT_CHOICE, self._aoEscolherDiaPlano)
 
 		self._gruposBotoes = []  # (StaticBox, StaticBoxSizer, [botões]) — usado pra retemar e mostrar/esconder
 
@@ -1115,6 +1149,11 @@ class BibliaFrame(wx.Frame):
 		_grupo("Busca", [self.btnBuscar, self.btnLimparBusca, self.btnPagAnterior, self.btnPagProxima])
 		_grupo("Favoritos", [self.btnFavoritos])
 		_grupo("Plano de leitura", [self.btnIrParaDiaPlano, self.btnStatusPlano, self.btnContinuarPlano])
+		# O popup fica no topo do grupo "Plano de leitura", por isso
+		# some junto com ele fora do plano (o _updateVisibleButtons
+		# esconde o grupo inteiro quando nenhum botão dele está
+		# visível).
+		self._gruposBotoes[-1][1].Insert(0, self.escolhaDiaPlano, 0, wx.EXPAND | wx.ALL, 4)
 
 		navSizer.Add(self.btnSizer, 0, wx.EXPAND | wx.ALL, 4)
 		mainSizer.Add(navSizer, 3, wx.EXPAND)
@@ -2245,18 +2284,8 @@ class BibliaFrame(wx.Frame):
 				pass
 			return True
 
-		if nivel == "plano":
-			self.mostrarPlano()
-			try:
-				if state["selecao_index"] != wx.NOT_FOUND:
-					self.lista.SetSelection(state["selecao_index"])
-					wx.CallAfter(self._ensureListFocus)
-			except Exception:
-				pass
-			return True
-
-		if nivel == "planoDia":
-			self.mostrarPlanoDia(state.get("plano_dia") or self.planoDiaAtual or 1)
+		if nivel in ("plano", "planoDia"):
+			self.mostrarPlano(state.get("plano_dia") or self.planoDiaAtual or self.planManager.get_dia_atual())
 			try:
 				if state["selecao_index"] != wx.NOT_FOUND:
 					self.lista.SetSelection(state["selecao_index"])
@@ -2679,13 +2708,9 @@ class BibliaFrame(wx.Frame):
 			return
 
 		if self.nivel == "plano":
-			dia = idx + 1
-			if 1 <= dia <= 365:
-				self._push_navigation_state()
-				self.mostrarPlanoDia(dia)
-			return
-
-		if self.nivel == "planoDia":
+			# Enter numa leitura do dia abre o capítulo. O dia já
+			# está aberto na mesma tela — o popup escolhe o dia,
+			# sem Enter.
 			if 0 <= idx < len(self.planoLeituras):
 				sigla, cap = self.planoLeituras[idx]
 				caps_livro = self.bibleManager.bible_tree.get(sigla)
@@ -3950,78 +3975,52 @@ class BibliaFrame(wx.Frame):
 		self.btnBuscar.Enable()
 		self.btnFavoritos.Enable()
 
-		# Plano: na lista de dias só "Ir para o dia do plano"; nas
-		# leituras de um dia só "Continuar". "Buscar na Bíblia" e
-		# "Favoritos" não aparecem em nenhuma tela do plano — no
-		# plano, o Esc já volta para a lista de dias, então o botão
-		# "Ir para o dia do plano" também não é preciso nas leituras.
-		if self.nivel == "planoDia":
-			# Na tela de um dia só ficam o botão de situação e o
-			# Continuar. O "Ir para o dia do plano" NÃO aparece aqui:
-			# o Esc já volta para a lista de dias.
-			botoes = [self.btnStatusPlano, self.btnContinuarPlano]
-			self.btnStatusPlano.Enable()
-			self.btnContinuarPlano.Enable()
-		else:
-			botoes = [self.btnIrParaDiaPlano]
+		# Plano (uma só tela): só o botão de situação e o Continuar.
+		# O "Ir para o dia do plano" NÃO aparece aqui — o popup com
+		# os dias faz o papel dele. "Buscar na Bíblia" e "Favoritos"
+		# não aparecem em nenhuma tela do plano.
+		botoes = [self.btnStatusPlano, self.btnContinuarPlano]
+		self.btnStatusPlano.Enable()
+		self.btnContinuarPlano.Enable()
 		self._updateVisibleButtons(botoes)
 
-	def mostrarPlano(self):
-		"""Lista rolável com os 365 dias do plano, um por linha, com a
-		data. O dia atual fica selecionado.
-		Um dia concluído mostra 'concluído' no fim da linha."""
-		self._pararLeituraSeAtiva()
-		self.nivel = "plano"
-		self._leituraDoPlano = False
-		self._trocarLista(usarListBox=True)
-		self._limparSelecao()
-		self._resetMarksForLevel()
-		self.planoDiaAtual = None
-
-		linhas = []
+	def _itensEscolhaDiaPlano(self):
+		"""Itens do popup de dias: "Dia N de 365 — <data>", com
+		" — concluído" no fim dos dias já lidos por inteiro."""
+		itens = []
 		for n in range(1, 366):
 			sufixo = " — concluído" if self.planManager.dia_concluido(n) else ""
-			linhas.append(f"Dia {n} de 365 — {_data_do_dia_plano_texto(n)}{sufixo}")
+			itens.append(f"Dia {n} de 365 — {_data_do_dia_plano_texto(n)}{sufixo}")
+		return itens
 
-		self.lista.Freeze()
-		self.lista.Clear()
-		if linhas:
-			self.lista.AppendItems(linhas)
-		self.lista.Thaw()
-
-		atual = self.planManager.get_dia_atual()
-		self.lista.SetSelection(atual - 1)
-		self.lista.EnsureVisible(atual - 1)
-
-		self.SetTitle("Open Bible" + (f" – {self.versaoAtual}" if self.versaoAtual else "") + " – Plano de leitura")
-		self._updateButtonsForPlano()
-		wx.CallAfter(self._ensureListFocus)
-
+	def _atualizarItensEscolhaDia(self):
+		"""Refaz os itens do popup (o "concluído" muda quando um dia
+		é lido) mantendo o dia selecionado."""
 		try:
-			self._atualizarContexto(livro=None, capitulo=None)
-			self.txtLeitura.Freeze()
-			self.txtLeitura.SetValue("\n".join(linhas))
-			self.txtLeitura.ShowPosition(0)
-			self.txtLeitura.Thaw()
+			sel = self.escolhaDiaPlano.GetSelection()
+			self.escolhaDiaPlano.SetItems(self._itensEscolhaDiaPlano())
+			if sel != wx.NOT_FOUND:
+				self.escolhaDiaPlano.SetSelection(sel)
 		except Exception:
 			pass
-		self.leituraIndice = 0
-		self._leituraTotalVersos = 0
-		self.anunciar(f"Plano de leitura. Dia {atual} de 365.")
 
-	def mostrarPlanoDia(self, dia):
-		"""Leituras de um dia do plano. Cada leitura mostra o seu
-		estado: "— concluído" se o capítulo já foi lido,
-		"— incompleto" se ainda não. Enter numa leitura abre o
-		capítulo; Esc volta para a lista de dias. A lista é
-		montada de novo a cada volta, por isso um capítulo lido
-		agora já aparece como concluído ao voltar."""
-		self._pararLeituraSeAtiva()
-		self.nivel = "planoDia"
-		self._leituraDoPlano = False
-		self._trocarLista(usarListBox=True)
-		self._limparSelecao()
-		self._resetMarksForLevel()
+	def _aoEscolherDiaPlano(self, event):
+		"""Escolheu um dia no popup: mostra o detalhe dele na mesma
+		tela, sem Enter. O foco fica no popup, para continuar
+		navegando com as setas."""
+		idx = self.escolhaDiaPlano.GetSelection()
+		if idx == wx.NOT_FOUND:
+			return
+		dia = idx + 1
+		if 1 <= dia <= 365:
+			self._mostrarDetalheDiaPlano(dia, anunciar=True)
+
+	def _mostrarDetalheDiaPlano(self, dia, anunciar=True):
+		"""Detalhe de um dia do plano na mesma tela: leituras com o
+		seu estado ("— concluído" / "— incompleto"), linha do dia e
+		botão de situação. Não muda o nível nem empilha navegação —
+		só olhar outro dia não muda onde o leitor está."""
+		dia = min(max(int(dia), 1), 365)
 		self.planoDiaAtual = dia
 		self.planoLeituras = self.planManager.dia(dia)
 
@@ -4047,26 +4046,12 @@ class BibliaFrame(wx.Frame):
 		linha_dia = f"Dia {dia} de 365 — {_data_do_dia_plano_texto(dia)}{sufixo}"
 		status = self.planManager.status_em_dia()
 		self.SetTitle("Open Bible" + (f" – {self.versaoAtual}" if self.versaoAtual else "") + f" – Plano de leitura, dia {dia} de 365{sufixo}")
-		self._updateButtonsForPlano()
-		# Ordem de Tab na tela do dia: linha do dia (txtLeitura) →
-		# botão de situação → lista de leituras → Continuar. O botão
-		# "Ir para o dia do plano" fica escondido nesta tela.
 		try:
 			self.btnStatusPlano.SetLabel(status)
-			self.btnIrParaDiaPlano.Hide()
-			self.btnStatusPlano.MoveAfterInTabOrder(self.txtLeitura)
-			self.lista.MoveAfterInTabOrder(self.btnStatusPlano)
-			self.btnContinuarPlano.MoveAfterInTabOrder(self.lista)
+			self._atualizarItensEscolhaDia()
+			self.escolhaDiaPlano.SetSelection(dia - 1)
 		except Exception:
 			pass
-		# O foco começa na linha do dia, para o NVDA anunciar o dia
-		# primeiro; com Tab vem a situação, depois a lista, depois
-		# o Continuar.
-		try:
-			self.txtLeitura.SetInsertionPoint(0)
-		except Exception:
-			pass
-		wx.CallAfter(self.txtLeitura.SetFocus)
 
 		try:
 			self._atualizarContexto(livro=None, capitulo=None)
@@ -4079,7 +4064,52 @@ class BibliaFrame(wx.Frame):
 			pass
 		self.leituraIndice = 0
 		self._leituraTotalVersos = 0
-		self.anunciar(f"Dia {dia} de 365, {_data_do_dia_plano_texto(dia)}. {status}.{' Concluído.' if concluido else ''}")
+		if anunciar:
+			self.anunciar(f"Dia {dia} de 365, {_data_do_dia_plano_texto(dia)}. {status}.{' Concluído.' if concluido else ''}")
+
+	def mostrarPlano(self, dia=None):
+		"""Tela única do plano: em cima, um popup com os 365 dias
+		(abre, navega com as setas até o dia certo); embaixo, o
+		detalhe do dia escolhido — linha do dia, botão de situação,
+		lista de leituras e botão Continuar. Não precisa de Enter
+		para abrir o dia: escolher no popup já mostra o detalhe.
+		Enter numa leitura abre o capítulo; Esc sai do plano."""
+		self._pararLeituraSeAtiva()
+		self.nivel = "plano"
+		self._leituraDoPlano = False
+		self._trocarLista(usarListBox=True)
+		self._limparSelecao()
+		self._resetMarksForLevel()
+		if dia is None:
+			dia = self.planManager.get_dia_atual()
+		dia = min(max(int(dia), 1), 365)
+		self._updateButtonsForPlano()
+		self._mostrarDetalheDiaPlano(dia, anunciar=True)
+		# Ordem de Tab: linha do dia (txtLeitura) → popup de dias →
+		# botão de situação → lista de leituras → Continuar. O botão
+		# "Ir para o dia do plano" fica escondido nesta tela — o
+		# popup faz o papel dele.
+		try:
+			self.escolhaDiaPlano.MoveAfterInTabOrder(self.txtLeitura)
+			self.btnStatusPlano.MoveAfterInTabOrder(self.escolhaDiaPlano)
+			self.lista.MoveAfterInTabOrder(self.btnStatusPlano)
+			self.btnContinuarPlano.MoveAfterInTabOrder(self.lista)
+		except Exception:
+			pass
+		# O foco começa na linha do dia, para o NVDA anunciar o dia
+		# primeiro; com Tab vem o popup, depois a situação, depois
+		# a lista, depois o Continuar.
+		try:
+			self.txtLeitura.SetInsertionPoint(0)
+		except Exception:
+			pass
+		wx.CallAfter(self.txtLeitura.SetFocus)
+
+	def mostrarPlanoDia(self, dia):
+		"""Compatibilidade: antes o dia abria numa tela separada;
+		agora tudo fica na mesma tela do plano — só mostra o
+		detalhe do dia."""
+		self.mostrarPlano(dia)
 
 	def abrirPlano(self):
 		"""Abre o plano de leitura. Na primeira vez, pergunta em qual
@@ -4113,14 +4143,15 @@ class BibliaFrame(wx.Frame):
 		self.mostrarPlano()
 
 	def irParaDiaPlano(self):
-		"""Escolhe o dia do plano (1 a 365) e abre a lista nele."""
+		"""Escolhe o dia do plano (1 a 365) e mostra o detalhe dele
+		na mesma tela do plano."""
 		self._pararLeituraSeAtiva()
 		if not self.planManager.total_dias():
 			wx.MessageBox("O plano de leitura não foi encontrado neste complemento.", "Plano de leitura", wx.OK | wx.ICON_ERROR)
 			return
 		atual = self.planManager.get_dia_atual()
 		while True:
-			dlg = wx.TextEntryDialog(self, "Digite o número do dia para ir até ele (1 a 365).\n\nEste botão só muda o dia da lista do plano — para ler um capítulo, escolha o dia e depois o capítulo.", "Ir para o dia do plano", value=str(atual))
+			dlg = wx.TextEntryDialog(self, "Digite o número do dia para ir até ele (1 a 365).\n\nEste botão só mostra outro dia na tela do plano — para ler um capítulo, escolha o dia e depois o capítulo.", "Ir para o dia do plano", value=str(atual))
 			self._bind_global_shortcuts_to_dialog(dlg)
 			if dlg.ShowModal() == wx.ID_OK:
 				texto = dlg.GetValue().strip()
@@ -4133,20 +4164,25 @@ class BibliaFrame(wx.Frame):
 				if not 1 <= dia <= 365:
 					wx.MessageBox("Digite um número de 1 a 365.", "Erro", wx.OK | wx.ICON_ERROR)
 					continue
-					# Só vai até o dia para VER — não muda o dia atual
-					# do leitor. Antes, pular para outro dia mudava onde
-					# o leitor estava e a situação ("Em dia" / "dias
-					# perdidos") passava a ser calculada a partir do dia
-					# visto, não do dia de verdade.
-					break
+				# Só vai até o dia para VER — não muda o dia atual
+				# do leitor. Antes, pular para outro dia mudava onde
+				# o leitor estava e a situação ("Em dia" / "dias
+				# perdidos") passava a ser calculada a partir do dia
+				# visto, não do dia de verdade.
+				# (O break ficava dentro do "if" inválido, depois do
+				# continue — era código morto, e um dia válido fazia
+				# o diálogo abrir de novo sem parar.)
+				break
 			else:
 				dlg.Destroy()
 				return
-		if self.nivel in ("plano", "planoDia"):
+		if self.nivel == "plano":
 			self._navigationStack = [s for s in self._navigationStack if s.get("nivel") != "planoDia"]
-			self.mostrarPlano()
+			self.mostrarPlano(dia)
 		else:
 			self.abrirPlano()
+			if self.planManager.foi_iniciado():
+				self.mostrarPlano(dia)
 
 	def _abrirCapituloPlano(self, sigla, cap):
 		"""Abre um capítulo do plano com as mesmas proteções de
