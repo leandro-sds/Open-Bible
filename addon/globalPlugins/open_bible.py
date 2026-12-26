@@ -4441,14 +4441,22 @@ class BibliaFrame(wx.Frame):
 		plano_progresso.json e desmarca os capítulos do plano em
 		capitulos_lidos.json — capítulos lidos fora do plano são
 		mantidos — mas NÃO apaga os lembretes configurados. Depois
-		de restaurar, volta para a tela de boas-vindas."""
+		de restaurar, volta para a tela de boas-vindas. As
+		informações ficam num campo de texto somente leitura (não
+		texto fixo), focado ao abrir, para serem lidas com as setas
+		do teclado, linha por linha, e o Tab chega aos botões."""
 		pm = self.planManager
 		dia = pm.get_dia_atual()
 		porcentagem = int(dia * 100 / 365)
 		inicio = pm.data_do_dia_texto_com_ano(1)
 		termino = pm.data_do_dia_texto_com_ano(365)
 		dlg = wx.Dialog(self, title="Situação do plano de leitura")
-		texto = wx.StaticText(dlg, label=f"Plano de Leitura da Bíblia em 1 Ano\n\nDia {dia} de 365 ({porcentagem}%)\n\nData de início: {inicio}\nData do término: {termino}")
+		# Campo de texto somente leitura (não texto fixo): assim as
+		# informações são lidas com as setas do teclado, linha por
+		# linha, como no campo "Leitura" — o texto fixo só podia ser
+		# lido com Insert+B ou com o modo de exploração do NVDA.
+		texto = wx.TextCtrl(dlg, value=f"Plano de Leitura da Bíblia em 1 Ano\n\nDia {dia} de 365 ({porcentagem}%)\n\nData de início: {inicio}\nData do término: {termino}", style=wx.TE_MULTILINE | wx.TE_READONLY, name="Situação do plano de leitura")
+		texto.SetMinSize(wx.Size(420, 130))
 		btnRestaurar = wx.Button(dlg, label="Restaurar plano para os padrões")
 		btnLembrete = wx.Button(dlg, label="Lembrete")
 		btnFechar = wx.Button(dlg, label="Fechar")
@@ -4469,7 +4477,7 @@ class BibliaFrame(wx.Frame):
 
 		btnRestaurar.Bind(wx.EVT_BUTTON, _aoRestaurar)
 		sizer = wx.BoxSizer(wx.VERTICAL)
-		sizer.Add(texto, 0, wx.ALL, 12)
+		sizer.Add(texto, 1, wx.ALL | wx.EXPAND, 12)
 		sizerBotoes = wx.BoxSizer(wx.HORIZONTAL)
 		sizerBotoes.Add(btnLembrete, 0, wx.ALL, 6)
 		sizerBotoes.Add(btnRestaurar, 0, wx.ALL, 6)
@@ -4478,6 +4486,7 @@ class BibliaFrame(wx.Frame):
 		dlg.SetSizer(sizer)
 		sizer.Fit(dlg)
 		self._bind_global_shortcuts_to_dialog(dlg)
+		texto.SetFocus()
 		dlg.ShowModal()
 		dlg.Destroy()
 		if not pm.foi_iniciado():
