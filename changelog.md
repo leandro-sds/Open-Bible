@@ -15,6 +15,8 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.0.0/).
 
 ### Corrigido
 
+- **Botão "Concluir" do dia do plano:** apertar só "Concluir" no diálogo do fim do dia avançava o dia atual para o próximo dia, igual ao "Avançar" — e o lembrete avisava de novo depois de reiniciar o NVDA, porque o dia seguinte ainda não estava lido. Agora "Concluir" só confirma o dia como lido e fica nele, com a lista no dia concluído; só "Avançar para o dia N+1" muda o dia atual para o próximo dia. O lembrete passa a olhar o dia efetivo (o dia atual, ou o próximo pendente quando o atual já foi concluído), então depois de concluir o dia ele não avisa mais por aquele dia, e o dia seguinte só é avisado na hora dele.
+
 - **Diálogo "Ir para o dia do plano":** um dia válido fazia o diálogo abrir de novo sem parar (o `break` era código morto, depois do `continue`).
 
 ---
