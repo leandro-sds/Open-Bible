@@ -3958,8 +3958,12 @@ class BibliaFrame(wx.Frame):
 		self.anunciar(f"Plano de leitura. Dia {atual} de 365.")
 
 	def mostrarPlanoDia(self, dia):
-		"""Leituras de um dia do plano. Enter numa leitura abre o
-		capítulo; Esc volta para a lista de dias."""
+		"""Leituras de um dia do plano. Cada leitura mostra o seu
+		estado: "— concluído" se o capítulo já foi lido,
+		"— incompleto" se ainda não. Enter numa leitura abre o
+		capítulo; Esc volta para a lista de dias. A lista é
+		montada de novo a cada volta, por isso um capítulo lido
+		agora já aparece como concluído ao voltar."""
 		self._pararLeituraSeAtiva()
 		self.nivel = "planoDia"
 		self._leituraDoPlano = False
@@ -3972,7 +3976,7 @@ class BibliaFrame(wx.Frame):
 		linhas = []
 		for sigla, cap in self.planoLeituras:
 			nome = NOMES_LIVROS.get(sigla, sigla)
-			marcado = " — lido" if self.readManager.is_read(sigla, cap) else ""
+			marcado = " — concluído" if self.readManager.is_read(sigla, cap) else " — incompleto"
 			linhas.append(f"{nome} {cap}{marcado}")
 
 		self.lista.Freeze()
