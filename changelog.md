@@ -5,6 +5,14 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.0.0/).
 
 ---
 
+## [Não lançado]
+
+### Adicionado
+
+- **Plano de leitura da Bíblia em 1 ano** (`Ctrl+Shift+P` ou menu Arquivo): lista rolável com os 365 dias do plano, cada um com a data e a quantidade de capítulos. Enter num dia mostra as leituras; Enter numa leitura abre o capítulo. Ler um capítulo marca ele como lido automaticamente, e o dia fica concluído quando todos os capítulos dele foram lidos. Na primeira vez, o programa pergunta em qual dia começar; para mudar de dia depois, use o botão ou o menu "Ir para o dia do plano". O plano é o "Plano de Leitura da Bíblia em 1 Ano", de Mateus Eleutério.
+
+---
+
 ## [2026.12.23] — 2026-12-23
 
 Traz para o complemento as novidades e correções da versão Windows.
