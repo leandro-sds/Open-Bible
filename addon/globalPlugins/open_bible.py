@@ -435,6 +435,23 @@ class PlanManager:
 			if prox is not None:
 				self.set_dia_atual(prox)
 
+	def status_em_dia(self):
+		"""Situação do leitor no plano: "Em dia" se o dia atual do
+		plano está no dia de hoje (ou à frente, ou com o plano todo
+		concluído); "N dia(s) perdido(s)" se o dia atual está atrás
+		do dia de hoje (o plano é por data: dia 1 = 1 de janeiro).
+		Calculado na hora, toda vez que a tela do dia é mostrada —
+		não fica guardado em arquivo nenhum."""
+		try:
+			hoje = datetime.date.today().timetuple().tm_yday
+		except Exception:
+			return "Em dia"
+		atual = self.get_dia_atual()
+		if atual <= 0 or atual >= hoje:
+			return "Em dia"
+		n = hoje - atual
+		return "1 dia perdido" if n == 1 else f"{n} dias perdidos"
+
 
 def ocultar_pasta(caminho):
 	"""Marca uma pasta como Oculta pro Windows (atributo nativo do
@@ -1101,6 +1118,23 @@ class BibliaFrame(wx.Frame):
 		self.txtLeitura.SetInsertionPoint(0)
 		mainSizer.Add(self.txtLeitura, 1, wx.EXPAND | wx.ALL, 8)
 
+		# Situação do plano ("Em dia" / "N dias perdidos"): campo de
+		# texto só de leitura, só na tela de um dia do plano. Fica
+		# escondido nas outras telas. É um controle separado para
+		# entrar na ordem de Tab: linha do dia (txtLeitura) → situação
+		# → lista de leituras → Continuar.
+		self.txtStatusPlano = wx.TextCtrl(
+			mainPanel,
+			style=wx.TE_READONLY,
+			name="Situação do plano de leitura"
+		)
+		try:
+			self.txtStatusPlano.SetFont(fontRead)
+		except Exception:
+			pass
+		mainSizer.Insert(3, self.txtStatusPlano, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+		self.txtStatusPlano.Hide()
+
 		mainPanel.SetSizer(mainSizer)
 
 		self._versosLista = []
@@ -1742,6 +1776,15 @@ class BibliaFrame(wx.Frame):
 	def _trocarLista(self, usarListBox):
 		# Lista única — nada a fazer
 		self.lista = self._listaBox
+		# A situação do plano só aparece na tela de um dia do plano;
+		# toda troca de tela esconde ela primeiro, e o mostrarPlanoDia
+		# mostra de novo.
+		try:
+			if getattr(self, "txtStatusPlano", None) is not None:
+				self.txtStatusPlano.Hide()
+				self.txtStatusPlano.GetParent().Layout()
+		except Exception:
+			pass
 
 	def _alternarTema(self, checked):
 		try:
@@ -3992,21 +4035,42 @@ class BibliaFrame(wx.Frame):
 
 		concluido = self.planManager.dia_concluido(dia)
 		sufixo = " — concluído" if concluido else ""
+		linha_dia = f"Dia {dia} de 365 — {_data_do_dia_plano_texto(dia)}{sufixo}"
+		status = self.planManager.status_em_dia()
 		self.SetTitle("Open Bible" + (f" – {self.versaoAtual}" if self.versaoAtual else "") + f" – Plano de leitura, dia {dia} de 365{sufixo}")
 		self._updateButtonsForPlano()
-		wx.CallAfter(self._ensureListFocus)
+		# Ordem de Tab na tela do dia: linha do dia (txtLeitura) →
+		# situação → lista de leituras → Continuar.
+		try:
+			self.txtStatusPlano.SetValue(status)
+			self.txtStatusPlano.Show()
+			self.txtStatusPlano.GetParent().Layout()
+			self.txtStatusPlano.MoveAfterInTabOrder(self.txtLeitura)
+			self.lista.MoveAfterInTabOrder(self.txtStatusPlano)
+			self.btnContinuarPlano.MoveAfterInTabOrder(self.lista)
+		except Exception:
+			pass
+		# O foco começa na linha do dia, para o NVDA anunciar o dia
+		# primeiro; com Tab vem a situação, depois a lista, depois
+		# o Continuar.
+		try:
+			self.txtLeitura.SetInsertionPoint(0)
+		except Exception:
+			pass
+		wx.CallAfter(self.txtLeitura.SetFocus)
 
 		try:
 			self._atualizarContexto(livro=None, capitulo=None)
 			self.txtLeitura.Freeze()
-			self.txtLeitura.SetValue("\n".join(linhas))
+			self.txtLeitura.SetValue("\n".join([linha_dia] + linhas))
+			self.txtLeitura.SetInsertionPoint(0)
 			self.txtLeitura.ShowPosition(0)
 			self.txtLeitura.Thaw()
 		except Exception:
 			pass
 		self.leituraIndice = 0
 		self._leituraTotalVersos = 0
-		self.anunciar(f"Dia {dia} de 365, {_data_do_dia_plano_texto(dia)}.{' Concluído.' if concluido else ''}")
+		self.anunciar(f"Dia {dia} de 365, {_data_do_dia_plano_texto(dia)}. {status}.{' Concluído.' if concluido else ''}")
 
 	def abrirPlano(self):
 		"""Abre o plano de leitura. Na primeira vez, pergunta em qual
