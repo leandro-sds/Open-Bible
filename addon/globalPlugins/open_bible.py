@@ -353,11 +353,11 @@ class PlanManager:
 		# Migração: o dia em que o plano começou (dia_inicial) só
 		# passou a ser guardado depois. Quem já usava o plano antes
 		# disso começou no maior entre o dia guardado e o dia
-		# seguinte ao último dia concluído — assim dias lidos fora do
-		# complemento antes de o plano existir nele não contam como
-		# perdidos, e um número guardado antigo (de quando só olhar
-		# outro dia mudava o dia atual) não vira centenas de dias
-		# perdidos sem sentido.
+		# seguinte ao último dia concluído — assim um número
+		# guardado antigo (de quando só olhar outro dia mudava o
+		# dia atual) não vira centenas de dias perdidos sem
+		# sentido. A data de início (data_inicio) é guardada
+		# junto, no bloco abaixo.
 		if self._progresso.get("iniciado") and "dia_inicial" not in self._progresso:
 			try:
 				ultimo = 0
@@ -368,6 +368,20 @@ class PlanManager:
 				self._progresso["dia_inicial"] = min(max(self.get_dia_atual(), ultimo + 1), 365)
 			except Exception:
 				self._progresso["dia_inicial"] = self.get_dia_atual()
+			self._salvar_progresso()
+		# Migração da data de início: a data só passou a ser
+		# guardada depois. Quem já usava o plano antes disso
+		# começou no dia_inicial na data que ele tem no modelo
+		# antigo do calendário (1 de janeiro de 2026 + dia_inicial
+		# − 1) — assim as datas de quem já começou não mudam: o
+		# dia 1 continua sendo 1 de janeiro de 2026 e o dia 365,
+		# 31 de dezembro de 2026.
+		if self._progresso.get("iniciado") and "data_inicio" not in self._progresso:
+			try:
+				inicio = self.get_dia_inicial()
+				self._progresso["data_inicio"] = (datetime.date(2026, 1, 1) + datetime.timedelta(days=inicio - 1)).isoformat()
+			except Exception:
+				pass
 			self._salvar_progresso()
 
 	def _carregar_plano(self):
@@ -430,8 +444,7 @@ class PlanManager:
 		return 1
 
 	def get_dia_inicial(self):
-		"""Dia em que o plano começou no complemento (1 a 365).
-		É o ponto de partida para contar os dias perdidos."""
+		"""Dia em que o plano começou no complemento (1 a 365)."""
 		try:
 			n = int(self._progresso.get("dia_inicial", 0))
 		except Exception:
@@ -440,13 +453,49 @@ class PlanManager:
 			return n
 		return self.get_dia_atual()
 
+	def get_data_inicio(self):
+		"""Data em que o plano começou (a data do dia_inicial):
+		um datetime.date. Sem data guardada, usa a data do
+		dia_inicial no modelo antigo do calendário (1 de janeiro
+		de 2026 + dia_inicial − 1)."""
+		try:
+			texto = str(self._progresso.get("data_inicio", "")).strip()
+			if texto:
+				return datetime.date.fromisoformat(texto)
+		except Exception:
+			pass
+		try:
+			return datetime.date(2026, 1, 1) + datetime.timedelta(days=self.get_dia_inicial() - 1)
+		except Exception:
+			return datetime.date(2026, 1, 1)
+
+	def data_do_dia(self, dia):
+		"""Data do calendário de um dia do plano: data_inicio +
+		(dia − dia_inicial) dias."""
+		try:
+			return self.get_data_inicio() + datetime.timedelta(days=int(dia) - self.get_dia_inicial())
+		except Exception:
+			return datetime.date(2026, 1, 1) + datetime.timedelta(days=int(dia) - 1)
+
+	def data_do_dia_texto(self, dia):
+		"""Data do dia sem o ano: "26 de dezembro"."""
+		data = self.data_do_dia(dia)
+		return f"{data.day} de {_MESES_PT[data.month - 1]}"
+
+	def data_do_dia_texto_com_ano(self, dia):
+		"""Data do dia com o ano: "26 de dezembro de 2026"."""
+		data = self.data_do_dia(dia)
+		return f"{data.day} de {_MESES_PT[data.month - 1]} de {data.year}"
+
 	def set_dia_atual(self, n, iniciado=True):
 		n = min(max(int(n), 1), 365)
 		# Na primeira vez que o plano é iniciado, guarda o dia em
-		# que ele começou: os dias perdidos só contam a partir daí
-		# (dias anteriores foram lidos fora do complemento).
+		# que ele começou e a data de hoje: a data de cada dia do
+		# plano é calculada a partir daí (data_inicio + dia −
+		# dia_inicial).
 		if iniciado and not self._progresso.get("iniciado") and "dia_inicial" not in self._progresso:
 			self._progresso["dia_inicial"] = n
+			self._progresso["data_inicio"] = datetime.date.today().isoformat()
 		self._progresso["dia_atual"] = n
 		if iniciado:
 			self._progresso["iniciado"] = True
@@ -470,37 +519,56 @@ class PlanManager:
 			if prox is not None:
 				self.set_dia_atual(prox)
 
-	def status_em_dia(self):
-		"""Situação do leitor no plano: "Em dia" ou "N dia(s)
-		perdido(s)".
-		Só contam os dias que o leitor realmente leu: os dias
-		perdidos são os dias INCOMPLETOS entre o dia em que o
-		plano começou no complemento (dia_inicial) e o dia de
-		hoje — o dia de hoje nunca conta como perdido, porque
-		ainda dá para ler. Dias anteriores ao começo do plano
-		foram lidos fora do complemento (no YouVersion) e não
-		contam. Calculado na hora, toda vez que a tela do dia é
-		mostrada — nada fica guardado por causa dele. E o dia
-		comparado aqui nunca é o dia que está sendo visto na
-		tela: só olhar outro dia não muda onde o leitor está.
-		Antes de o plano ser iniciado, ou sem os dados do plano
-		carregados, não há atraso nenhum para contar."""
+	def dia_hoje_plano(self):
+		"""Número do dia do plano que cai hoje: dia_inicial +
+		(hoje − data_inicio) em dias. Antes da data de início,
+		vale o dia_inicial — ainda não há atraso para contar."""
 		try:
-			hoje = datetime.date.today().timetuple().tm_yday
+			hoje = datetime.date.today()
+			delta = (hoje - self.get_data_inicio()).days
+			if delta <= 0:
+				return self.get_dia_inicial()
+			return self.get_dia_inicial() + delta
 		except Exception:
-			return "Em dia"
+			return self.get_dia_atual()
+
+	def dias_perdidos(self):
+		"""Dias perdidos: os dias ANTES do dia de hoje que não
+		estão concluídos no complemento — inclusive os dias
+		anteriores ao começo do plano nele, quando não foram
+		lidos aqui. Hoje nunca conta como perdido, porque ainda
+		dá para ler. Calculado na hora, toda vez que a tela do
+		dia é mostrada — nada fica guardado por causa dele."""
 		if not self.dias or not self.foi_iniciado():
-			return "Em dia"
-		inicio = self.get_dia_inicial()
-		if inicio >= hoje:
-			return "Em dia"
+			return 0
+		hoje = self.dia_hoje_plano()
+		if hoje <= 1:
+			return 0
 		perdidos = 0
-		for n in range(inicio, hoje):
+		for n in range(1, min(hoje, 366)):
 			if n in self.dias and not self.dia_concluido(n):
 				perdidos += 1
+		return perdidos
+
+	def status_em_dia(self):
+		"""Situação do leitor no plano: "Em dia" ou "N dia(s)
+		perdido(s)". Antes de o plano ser iniciado, ou sem os
+		dados do plano carregados, não há atraso nenhum para
+		contar."""
+		perdidos = self.dias_perdidos()
 		if perdidos == 0:
 			return "Em dia"
 		return "1 dia perdido" if perdidos == 1 else f"{perdidos} dias perdidos"
+
+	def restaurar_plano(self):
+		"""Volta o plano para os padrões: dia atual 1, plano não
+		iniciado, dia inicial e data de início apagados — na
+		próxima vez a tela de boas-vindas aparece de novo. Só
+		mexe em plano_progresso.json: capitulos_lidos.json (o
+		histórico global de capítulos lidos, usado também fora do
+		plano) não é tocado."""
+		self._progresso = {"dia_atual": 1, "iniciado": False}
+		self._salvar_progresso()
 
 
 def ocultar_pasta(caminho):
