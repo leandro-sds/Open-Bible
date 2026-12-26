@@ -4324,44 +4324,57 @@ class BibliaFrame(wx.Frame):
 
 	def _dialogoLembretePlano(self):
 		"""Configura os lembretes do plano: cada lembrete tem a sua
-		própria caixa para ligar/desligar e o seu horário (HH:MM,
-		por exemplo 08:00). Um lembrete só avisa quando a caixa
-		dele está marcada E tem um horário válido; caixa
-		desmarcada desliga aquele lembrete mesmo com horário
-		digitado. Horário inválido mostra o erro e não salva nada.
-		Devolve True se salvou."""
+		própria caixa para ligar/desligar e a sua hora e minuto em
+		caixas de rolagem (setas para cima/baixo, sem precisar
+		digitar). Um lembrete só avisa quando a caixa dele está
+		marcada; caixa desmarcada desliga aquele lembrete. Devolve
+		True se salvou."""
 		pm = self.planManager
 		hora1, ativo1, hora2, ativo2 = pm.get_lembretes()
+
+		def _partes(horario, padrao_hora, padrao_minuto):
+			"""Devolve (hora, minuto) de um horário "HH:MM" salvo;
+			sem horário salvo, usa o padrão."""
+			try:
+				hora, minuto = horario.split(":")
+				return int(hora), int(minuto)
+			except Exception:
+				return padrao_hora, padrao_minuto
+
+		h1, m1 = _partes(hora1, 8, 0)
+		h2, m2 = _partes(hora2, 20, 0)
 		dlg = wx.Dialog(self, title="Lembrete do plano de leitura")
-		texto = wx.StaticText(dlg, label="O Open Bible avisa na hora da leitura do dia, com uma notificação do Windows e um anúncio do NVDA.\n\nMarque a caixa do lembrete e digite o horário (HH:MM, por exemplo 08:00). Deixe a caixa desmarcada para desligar aquele lembrete.\n\nSe o computador estiver desligado ou o NVDA fechado na hora, o aviso não aparece.")
+		texto = wx.StaticText(dlg, label="O Open Bible avisa na hora da leitura do dia, com uma notificação do Windows e um anúncio do NVDA.\n\nMarque a caixa do lembrete e escolha a hora e o minuto com as setas (sem precisar digitar). Deixe a caixa desmarcada para desligar aquele lembrete.\n\nSe o computador estiver desligado ou o NVDA fechado na hora, o aviso não aparece.")
 		chk1 = wx.CheckBox(dlg, label="Lembrete 1")
 		chk1.SetValue(ativo1)
-		txtHora1 = wx.TextCtrl(dlg, value=hora1)
+		spinHora1 = wx.SpinCtrl(dlg, min=0, max=23, initial=h1)
+		spinHora1.SetName("Hora do lembrete 1")
+		rotHora1 = wx.StaticText(dlg, label="hora")
+		spinMin1 = wx.SpinCtrl(dlg, min=0, max=59, initial=m1)
+		spinMin1.SetName("Minuto do lembrete 1")
+		rotMin1 = wx.StaticText(dlg, label="minuto")
 		chk2 = wx.CheckBox(dlg, label="Lembrete 2")
 		chk2.SetValue(ativo2)
-		txtHora2 = wx.TextCtrl(dlg, value=hora2)
+		spinHora2 = wx.SpinCtrl(dlg, min=0, max=23, initial=h2)
+		spinHora2.SetName("Hora do lembrete 2")
+		rotHora2 = wx.StaticText(dlg, label="hora")
+		spinMin2 = wx.SpinCtrl(dlg, min=0, max=59, initial=m2)
+		spinMin2.SetName("Minuto do lembrete 2")
+		rotMin2 = wx.StaticText(dlg, label="minuto")
 		btnSalvar = wx.Button(dlg, label="Salvar")
 		btnCancelar = wx.Button(dlg, label="Cancelar")
 		btnCancelar.Bind(wx.EVT_BUTTON, lambda e: dlg.EndModal(wx.ID_CANCEL))
 
 		def _aoSalvar(event):
-			t1 = txtHora1.GetValue()
-			t2 = txtHora2.GetValue()
+			t1 = "%02d:%02d" % (spinHora1.GetValue(), spinMin1.GetValue())
+			t2 = "%02d:%02d" % (spinHora2.GetValue(), spinMin2.GetValue())
 			a1 = chk1.GetValue()
 			a2 = chk2.GetValue()
-			if a1 and not t1.strip():
-				wx.MessageBox("Digite o horário do lembrete 1 (HH:MM, por exemplo 08:00) ou desmarque a caixa dele.", "Lembrete", wx.OK | wx.ICON_ERROR)
-				self.anunciar("Digite o horário do lembrete 1 ou desmarque a caixa dele.")
-				return
-			if a2 and not t2.strip():
-				wx.MessageBox("Digite o horário do lembrete 2 (HH:MM, por exemplo 08:00) ou desmarque a caixa dele.", "Lembrete", wx.OK | wx.ICON_ERROR)
-				self.anunciar("Digite o horário do lembrete 2 ou desmarque a caixa dele.")
-				return
 			try:
 				pm.set_lembretes(t1, a1, t2, a2)
 			except ValueError:
-				wx.MessageBox("Horário inválido. Use o formato HH:MM, de 00:00 a 23:59, por exemplo 08:00.", "Lembrete", wx.OK | wx.ICON_ERROR)
-				self.anunciar("Horário inválido. Use o formato HH:MM, por exemplo 08:00.")
+				wx.MessageBox("Horário inválido. Use a hora de 0 a 23 e o minuto de 0 a 59.", "Lembrete", wx.OK | wx.ICON_ERROR)
+				self.anunciar("Horário inválido.")
 				return
 			dlg.EndModal(wx.ID_OK)
 
@@ -4370,11 +4383,17 @@ class BibliaFrame(wx.Frame):
 		sizer.Add(texto, 0, wx.ALL, 12)
 		linha1 = wx.BoxSizer(wx.HORIZONTAL)
 		linha1.Add(chk1, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
-		linha1.Add(txtHora1, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha1.Add(spinHora1, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha1.Add(rotHora1, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha1.Add(spinMin1, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha1.Add(rotMin1, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
 		sizer.Add(linha1, 0, wx.ALL, 6)
 		linha2 = wx.BoxSizer(wx.HORIZONTAL)
 		linha2.Add(chk2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
-		linha2.Add(txtHora2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha2.Add(spinHora2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha2.Add(rotHora2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha2.Add(spinMin2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha2.Add(rotMin2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
 		sizer.Add(linha2, 0, wx.ALL, 6)
 		sizerBotoes = wx.BoxSizer(wx.HORIZONTAL)
 		sizerBotoes.Add(btnSalvar, 0, wx.ALL, 6)
