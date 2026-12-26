@@ -2764,8 +2764,29 @@ class BibliaFrame(wx.Frame):
 		else:
 			self.Close()  # já está na lista de livros: fecha
 
+	def _capituloAnteriorPlano(self):
+		"""Botão "Capítulo anterior" dentro da leitura do plano:
+		volta para o capítulo anterior do mesmo dia. No primeiro
+		capítulo do dia, não faz nada."""
+		dia = self.planoDiaAtual or self.planManager.dia_do_capitulo(self.livroAtual, self.capituloAtual)
+		if not dia:
+			return
+		leituras = self.planManager.dia(dia)
+		indice = None
+		for i, (sigla, cap) in enumerate(leituras):
+			if sigla == self.livroAtual and cap == self.capituloAtual:
+				indice = i
+				break
+		if indice is None or indice == 0:
+			return
+		sigla, cap = leituras[indice - 1]
+		self._abrirCapituloPlano(sigla, cap)
+
 	def capituloAnterior(self):
 		self._pararLeituraSeAtiva()
+		if getattr(self, "_leituraDoPlano", False) and self.nivel == "versiculos":
+			self._capituloAnteriorPlano()
+			return
 		if self.nivel == "versiculos" and self.capituloAtual is not None and self.capitulos:
 			try:
 				idx = self.capitulos.index(self.capituloAtual)
@@ -3881,10 +3902,16 @@ class BibliaFrame(wx.Frame):
 		self.btnBuscar.Enable()
 		self.btnFavoritos.Enable()
 
-		botoes = [self.btnIrParaDiaPlano, self.btnBuscar, self.btnFavoritos]
+		# Plano: na lista de dias só "Ir para o dia do plano"; nas
+		# leituras de um dia só "Continuar". "Buscar na Bíblia" e
+		# "Favoritos" não aparecem em nenhuma tela do plano — no
+		# plano, o Esc já volta para a lista de dias, então o botão
+		# "Ir para o dia do plano" também não é preciso nas leituras.
 		if self.nivel == "planoDia":
-			botoes.append(self.btnContinuarPlano)
+			botoes = [self.btnContinuarPlano]
 			self.btnContinuarPlano.Enable()
+		else:
+			botoes = [self.btnIrParaDiaPlano]
 		self._updateVisibleButtons(botoes)
 
 	def mostrarPlano(self):
@@ -4711,6 +4738,30 @@ class BibliaFrame(wx.Frame):
 			self.btnBuscar, self.btnFavoritos
 		])
 
+	def _ordenarBotoesPlano(self):
+		"""Ordem de Tab só na leitura do plano: Próximo, Capítulo
+		anterior, Copiar seleção, Adicionar nota."""
+		try:
+			self.btnProximo.MoveAfterInTabOrder(self._listaBox)
+			self.btnAnterior.MoveAfterInTabOrder(self.btnProximo)
+			self.btnCopiar.MoveAfterInTabOrder(self.btnAnterior)
+			self.btnAdicionarNota.MoveAfterInTabOrder(self.btnCopiar)
+		except Exception:
+			pass
+
+	def _restaurarOrdemBotoes(self):
+		"""Volta a ordem de Tab dos botões para a ordem de criação
+		(Copiar, Adicionar nota, Remover nota, Capítulo anterior,
+		Marcar como lido, Próximo Capítulo)."""
+		try:
+			self.btnAdicionarNota.MoveAfterInTabOrder(self.btnCopiar)
+			self.btnRemoverNota.MoveAfterInTabOrder(self.btnAdicionarNota)
+			self.btnAnterior.MoveAfterInTabOrder(self.btnRemoverNota)
+			self.btnMarcarLido.MoveAfterInTabOrder(self.btnAnterior)
+			self.btnProximo.MoveAfterInTabOrder(self.btnMarcarLido)
+		except Exception:
+			pass
+
 	def _updateButtonsForChapter(self):
 		idx = self.capitulos.index(self.capituloAtual) if (self.capitulos and self.capituloAtual in self.capitulos) else -1
 		livrosSiglas = [s for s in NOMES_LIVROS if self.bibleManager.bible_tree.get(s)]
@@ -4729,13 +4780,42 @@ class BibliaFrame(wx.Frame):
 		else:
 			self.btnProximo.Disable()
 		if getattr(self, "_leituraDoPlano", False):
-			# Plano: o botão é "Próximo" (vai para o próximo capítulo
-			# do dia) e fica ativo até no último capítulo, porque é
-			# ele que abre o diálogo de conclusão do dia.
+			# Plano: só 4 botões, nesta ordem — "Próximo",
+			# "Capítulo anterior", "Copiar seleção", "Adicionar
+			# nota". Fora do plano, a tela do capítulo não muda.
 			self.btnProximo.SetLabel("Próximo")
 			self.btnProximo.Enable()
-		else:
-			self.btnProximo.SetLabel("Próximo Capítulo")
+			self.btnCopiar.Enable()
+			self.btnAdicionarNota.Enable()
+			self.btnRemoverNota.Disable()
+			self.btnMarcarLido.Disable()
+			self.btnPagAnterior.Disable()
+			self.btnPagProxima.Disable()
+			self.btnLimparBusca.Disable()
+			self.btnBuscar.Disable()
+			self.btnFavoritos.Disable()
+			self.btnLivroAnterior.Disable()
+			self.btnProximoLivro.Disable()
+			# "Capítulo anterior" só fica ativo se houver um
+			# capítulo anterior dentro do mesmo dia do plano.
+			try:
+				dia = self.planoDiaAtual or self.planManager.dia_do_capitulo(self.livroAtual, self.capituloAtual)
+				leituras = self.planManager.dia(dia) if dia else []
+				indice = next((i for i, (sg, cp) in enumerate(leituras) if sg == self.livroAtual and cp == self.capituloAtual), None)
+			except Exception:
+				indice = None
+			if indice:
+				self.btnAnterior.Enable()
+			else:
+				self.btnAnterior.Disable()
+			self._updateVisibleButtons([
+				self.btnProximo, self.btnAnterior,
+				self.btnCopiar, self.btnAdicionarNota,
+			])
+			self._ordenarBotoesPlano()
+			return
+		self.btnProximo.SetLabel("Próximo Capítulo")
+		self._restaurarOrdemBotoes()
 		self.btnCopiar.Enable()
 		self.btnAdicionarNota.Enable()
 		self.btnRemoverNota.Disable()
