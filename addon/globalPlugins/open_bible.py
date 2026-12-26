@@ -358,6 +358,83 @@ def _validar_horario_lembrete(texto):
 	return f"{hora:02d}:{minuto:02d}"
 
 
+class _NomeAcessivelControle(wx.Accessible):
+	"""Nome acessível fixo para um controle.
+
+	O NVDA lê o nome do controle interno da caixa de rolagem, e o
+	SetName sozinho não chegou lá: a caixa da hora era anunciada sem
+	rótulo e a do minuto com o rótulo errado ("hora"). Por isso o
+	nome é definido também por aqui, além do rótulo escrito antes
+	do controle."""
+	def __init__(self, nome):
+		wx.Accessible.__init__(self)
+		self._nome = nome
+
+	def GetName(self, childId):
+		if childId == 0:
+			return (wx.ACC_OK, self._nome)
+		return (wx.ACC_NOT_IMPLEMENTED, "")
+
+
+def _definir_nome_acessivel(controle, nome):
+	"""Define o nome que o NVDA anuncia para um controle: no próprio
+	controle (SetName), num objeto acessível próprio e, quando a
+	caixa de rolagem tem um campo de edição interno, nele também.
+	Devolve o objeto acessível (guarde a referência enquanto o
+	diálogo estiver aberto). Se algo falhar, não faz nada — o
+	diálogo não pode quebrar por causa do nome."""
+	acessivel = None
+	try:
+		controle.SetName(nome)
+	except Exception:
+		pass
+	try:
+		acessivel = _NomeAcessivelControle(nome)
+		controle.SetAccessible(acessivel)
+	except Exception:
+		acessivel = None
+	try:
+		for filho in controle.GetChildren():
+			try:
+				if isinstance(filho, wx.TextCtrl):
+					filho.SetName(nome)
+			except Exception:
+				pass
+	except Exception:
+		pass
+	return acessivel
+
+
+def _ligar_saltos_caixa_rolagem(spin, minimo, maximo):
+	"""PageUp/PageDown saltam de 10 em 10 numa caixa de rolagem, sem
+	passar do limite; Home vai ao mínimo e End ao máximo. As setas
+	continuam mudando de 1 em 1, como antes. A tecla é ligada na
+	caixa e no campo de edição interno dela, quando houver."""
+	def _aoTecla(event):
+		tecla = event.GetKeyCode()
+		valor = spin.GetValue()
+		if tecla == wx.WXK_PAGEUP:
+			spin.SetValue(min(maximo, valor + 10))
+		elif tecla == wx.WXK_PAGEDOWN:
+			spin.SetValue(max(minimo, valor - 10))
+		elif tecla == wx.WXK_HOME:
+			spin.SetValue(minimo)
+		elif tecla == wx.WXK_END:
+			spin.SetValue(maximo)
+		else:
+			event.Skip()
+
+	spin.Bind(wx.EVT_KEY_DOWN, _aoTecla)
+	try:
+		for filho in spin.GetChildren():
+			try:
+				filho.Bind(wx.EVT_KEY_DOWN, _aoTecla)
+			except Exception:
+				pass
+	except Exception:
+		pass
+
+
 def _lembretes_devidos(lembrete1, ativo1, lembrete2, ativo2, agora_hhmm, hoje_iso, notificado, dia_concluido):
 	"""Decide quais lembretes disparam agora (função pura, sem wx nem
 	arquivos, para poder testar sem o NVDA). Um lembrete só dispara
@@ -4344,23 +4421,27 @@ class BibliaFrame(wx.Frame):
 		h1, m1 = _partes(hora1, 8, 0)
 		h2, m2 = _partes(hora2, 20, 0)
 		dlg = wx.Dialog(self, title="Lembrete do plano de leitura")
-		texto = wx.StaticText(dlg, label="O Open Bible avisa na hora da leitura do dia, com uma notificação do Windows e um anúncio do NVDA.\n\nMarque a caixa do lembrete e escolha a hora e o minuto com as setas (sem precisar digitar). Deixe a caixa desmarcada para desligar aquele lembrete.\n\nSe o computador estiver desligado ou o NVDA fechado na hora, o aviso não aparece.")
+		texto = wx.StaticText(dlg, label="O Open Bible avisa na hora da leitura do dia, com uma notificação do Windows e um anúncio do NVDA.\n\nMarque a caixa do lembrete e escolha a hora e o minuto com as setas (sem precisar digitar). PageUp e PageDown avançam de 10 em 10, Home vai ao início e End vai ao fim. Deixe a caixa desmarcada para desligar aquele lembrete.\n\nSe o computador estiver desligado ou o NVDA fechado na hora, o aviso não aparece.")
 		chk1 = wx.CheckBox(dlg, label="Lembrete 1")
 		chk1.SetValue(ativo1)
+		rotHora1 = wx.StaticText(dlg, label="Hora:")
 		spinHora1 = wx.SpinCtrl(dlg, min=0, max=23, initial=h1)
-		spinHora1.SetName("Hora do lembrete 1")
-		rotHora1 = wx.StaticText(dlg, label="hora")
+		acessivelHora1 = _definir_nome_acessivel(spinHora1, "Hora do lembrete 1")
+		_ligar_saltos_caixa_rolagem(spinHora1, 0, 23)
+		rotMin1 = wx.StaticText(dlg, label="Minuto:")
 		spinMin1 = wx.SpinCtrl(dlg, min=0, max=59, initial=m1)
-		spinMin1.SetName("Minuto do lembrete 1")
-		rotMin1 = wx.StaticText(dlg, label="minuto")
+		acessivelMin1 = _definir_nome_acessivel(spinMin1, "Minuto do lembrete 1")
+		_ligar_saltos_caixa_rolagem(spinMin1, 0, 59)
 		chk2 = wx.CheckBox(dlg, label="Lembrete 2")
 		chk2.SetValue(ativo2)
+		rotHora2 = wx.StaticText(dlg, label="Hora:")
 		spinHora2 = wx.SpinCtrl(dlg, min=0, max=23, initial=h2)
-		spinHora2.SetName("Hora do lembrete 2")
-		rotHora2 = wx.StaticText(dlg, label="hora")
+		acessivelHora2 = _definir_nome_acessivel(spinHora2, "Hora do lembrete 2")
+		_ligar_saltos_caixa_rolagem(spinHora2, 0, 23)
+		rotMin2 = wx.StaticText(dlg, label="Minuto:")
 		spinMin2 = wx.SpinCtrl(dlg, min=0, max=59, initial=m2)
-		spinMin2.SetName("Minuto do lembrete 2")
-		rotMin2 = wx.StaticText(dlg, label="minuto")
+		acessivelMin2 = _definir_nome_acessivel(spinMin2, "Minuto do lembrete 2")
+		_ligar_saltos_caixa_rolagem(spinMin2, 0, 59)
 		btnSalvar = wx.Button(dlg, label="Salvar")
 		btnCancelar = wx.Button(dlg, label="Cancelar")
 		btnCancelar.Bind(wx.EVT_BUTTON, lambda e: dlg.EndModal(wx.ID_CANCEL))
@@ -4383,17 +4464,17 @@ class BibliaFrame(wx.Frame):
 		sizer.Add(texto, 0, wx.ALL, 12)
 		linha1 = wx.BoxSizer(wx.HORIZONTAL)
 		linha1.Add(chk1, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
-		linha1.Add(spinHora1, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
 		linha1.Add(rotHora1, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
-		linha1.Add(spinMin1, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha1.Add(spinHora1, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
 		linha1.Add(rotMin1, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha1.Add(spinMin1, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
 		sizer.Add(linha1, 0, wx.ALL, 6)
 		linha2 = wx.BoxSizer(wx.HORIZONTAL)
 		linha2.Add(chk2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
-		linha2.Add(spinHora2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
 		linha2.Add(rotHora2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
-		linha2.Add(spinMin2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha2.Add(spinHora2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
 		linha2.Add(rotMin2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha2.Add(spinMin2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
 		sizer.Add(linha2, 0, wx.ALL, 6)
 		sizerBotoes = wx.BoxSizer(wx.HORIZONTAL)
 		sizerBotoes.Add(btnSalvar, 0, wx.ALL, 6)
