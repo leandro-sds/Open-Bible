@@ -320,17 +320,6 @@ _MESES_PT = ("janeiro", "fevereiro", "março", "abril", "maio", "junho",
 	"julho", "agosto", "setembro", "outubro", "novembro", "dezembro")
 
 
-def _data_do_dia_plano(dia):
-	"""Dia 1 = 1 de janeiro; dia 360 = 26 de dezembro (ano não bissexto)."""
-	base = datetime.date(2026, 1, 1)
-	return base + datetime.timedelta(days=dia - 1)
-
-
-def _data_do_dia_plano_texto(dia):
-	data = _data_do_dia_plano(dia)
-	return f"{data.day} de {_MESES_PT[data.month - 1]}"
-
-
 class PlanManager:
 	"""Plano de leitura da Bíblia em 1 ano (365 dias).
 
@@ -4058,7 +4047,7 @@ class BibliaFrame(wx.Frame):
 		itens = []
 		for n in range(1, 366):
 			sufixo = " — concluído" if self.planManager.dia_concluido(n) else ""
-			itens.append(f"Dia {n} de 365 — {_data_do_dia_plano_texto(n)}{sufixo}")
+			itens.append(f"Dia {n} de 365 — {self.planManager.data_do_dia_texto(n)}{sufixo}")
 		return itens
 
 	def _atualizarItensEscolhaDia(self):
@@ -4111,7 +4100,7 @@ class BibliaFrame(wx.Frame):
 
 		concluido = self.planManager.dia_concluido(dia)
 		sufixo = " — concluído" if concluido else ""
-		linha_dia = f"Dia {dia} de 365 — {_data_do_dia_plano_texto(dia)}{sufixo}"
+		linha_dia = f"Dia {dia} de 365 — {self.planManager.data_do_dia_texto(dia)}{sufixo}"
 		status = self.planManager.status_em_dia()
 		self.SetTitle("Open Bible" + (f" – {self.versaoAtual}" if self.versaoAtual else "") + f" – Plano de leitura, dia {dia} de 365{sufixo}")
 		try:
@@ -4133,7 +4122,7 @@ class BibliaFrame(wx.Frame):
 		self.leituraIndice = 0
 		self._leituraTotalVersos = 0
 		if anunciar:
-			self.anunciar(f"Dia {dia} de 365, {_data_do_dia_plano_texto(dia)}. {status}.{' Concluído.' if concluido else ''}")
+			self.anunciar(f"Dia {dia} de 365, {self.planManager.data_do_dia_texto(dia)}. {status}.{' Concluído.' if concluido else ''}")
 
 	def mostrarPlano(self, dia=None):
 		"""Tela única do plano: em cima, um popup com os 365 dias
@@ -4179,17 +4168,48 @@ class BibliaFrame(wx.Frame):
 		detalhe do dia."""
 		self.mostrarPlano(dia)
 
+	def _dialogoBoasVindasPlano(self):
+		"""Tela de boas-vindas do plano: aparece só na primeira vez
+		que o plano é aberto (o plano ainda não foi iniciado).
+		Mostra o nome do plano, o que ele é e o crédito, com o
+		botão "Iniciar plano". Devolve True se o leitor apertou
+		"Iniciar plano"."""
+		dlg = wx.Dialog(self, title="Plano de Leitura da Bíblia em 1 Ano")
+		texto = wx.StaticText(dlg, label="Plano de Leitura da Bíblia em 1 Ano\n\nLeia a Bíblia toda em 1 ano: 365 dias, de Gênesis a Apocalipse, com alguns capítulos por dia.\n\nPlano baseado no plano público de Mateus Eleutério.")
+		btnIniciar = wx.Button(dlg, label="Iniciar plano")
+		btnCancelar = wx.Button(dlg, label="Cancelar")
+		btnIniciar.Bind(wx.EVT_BUTTON, lambda e: dlg.EndModal(wx.ID_OK))
+		btnCancelar.Bind(wx.EVT_BUTTON, lambda e: dlg.EndModal(wx.ID_CANCEL))
+		sizer = wx.BoxSizer(wx.VERTICAL)
+		sizer.Add(texto, 0, wx.ALL, 12)
+		sizerBotoes = wx.BoxSizer(wx.HORIZONTAL)
+		sizerBotoes.Add(btnIniciar, 0, wx.ALL, 6)
+		sizerBotoes.Add(btnCancelar, 0, wx.ALL, 6)
+		sizer.Add(sizerBotoes, 0, wx.ALL | wx.ALIGN_CENTER, 6)
+		dlg.SetSizer(sizer)
+		sizer.Fit(dlg)
+		self._bind_global_shortcuts_to_dialog(dlg)
+		resultado = dlg.ShowModal()
+		dlg.Destroy()
+		return resultado == wx.ID_OK
+
 	def abrirPlano(self):
-		"""Abre o plano de leitura. Na primeira vez, pergunta em qual
-		dia começar (o botão 'Iniciar plano'): o plano não começa
-		sozinho num dia fixo — quem escolhe o dia é o leitor."""
+		"""Abre o plano de leitura. Na primeira vez, mostra a tela
+		de boas-vindas (nome, descrição e o botão 'Iniciar
+		plano'); depois de apertar o botão, o leitor escolhe em
+		qual dia começar: 1 para começar hoje do zero, ou o dia
+		em que já está (por exemplo, 360, para quem já acompanha
+		o plano em outro aplicativo). Depois de iniciado,
+		Ctrl+Shift+P vai direto para a tela do plano."""
 		self._pararLeituraSeAtiva()
 		if not self.planManager.total_dias():
 			wx.MessageBox("O plano de leitura não foi encontrado neste complemento.", "Plano de leitura", wx.OK | wx.ICON_ERROR)
 			return
 		if not self.planManager.foi_iniciado():
+			if not self._dialogoBoasVindasPlano():
+				return
 			while True:
-				dlg = wx.TextEntryDialog(self, "Iniciar plano de leitura\n\nDigite o dia inicial (1 a 365):", "Iniciar plano de leitura")
+				dlg = wx.TextEntryDialog(self, "Como você quer começar?\n\nDigite 1 para começar hoje no dia 1, ou digite o dia em que você já está (por exemplo, 360, se você já acompanha o plano em outro aplicativo).\n\nDigite o dia inicial (1 a 365):", "Iniciar plano de leitura", value="1")
 				self._bind_global_shortcuts_to_dialog(dlg)
 				if dlg.ShowModal() == wx.ID_OK:
 					texto = dlg.GetValue().strip()
