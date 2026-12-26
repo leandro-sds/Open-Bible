@@ -334,6 +334,52 @@ _MESES_PT = ("janeiro", "fevereiro", "março", "abril", "maio", "junho",
 	"julho", "agosto", "setembro", "outubro", "novembro", "dezembro")
 
 
+def _validar_horario_lembrete(texto):
+	"""Valida um horário de lembrete no formato HH:MM (00:00–23:59).
+	Devolve o horário normalizado ("08:00") ou "" quando vazio
+	(lembrete desligado). Devolve None quando o texto é inválido.
+	A hora com um dígito ("8:00") é aceita e normalizada para dois."""
+	if texto is None:
+		return ""
+	texto = str(texto).strip()
+	if not texto:
+		return ""
+	m = re.match(r"^(\d{1,2}):(\d{2})$", texto)
+	if not m:
+		return None
+	try:
+		hora = int(m.group(1))
+		minuto = int(m.group(2))
+	except Exception:
+		return None
+	if not (0 <= hora <= 23 and 0 <= minuto <= 59):
+		return None
+	return f"{hora:02d}:{minuto:02d}"
+
+
+def _lembretes_devidos(lembrete1, ativo1, lembrete2, ativo2, agora_hhmm, hoje_iso, notificado, dia_concluido):
+	"""Decide quais lembretes disparam agora (função pura, sem wx nem
+	arquivos, para poder testar sem o NVDA). Um lembrete só dispara
+	quando: a caixa dele está marcada, tem um horário válido, o dia
+	atual do plano não está concluído, o horário de hoje já passou
+	(horário <= agora) e esse horário ainda não foi notificado hoje.
+	Devolve a lista de horários que devem disparar, na ordem 1 e 2."""
+	if dia_concluido:
+		return []
+	notif = notificado if isinstance(notificado, dict) else {}
+	if notif.get("data") == hoje_iso:
+		ja = set(notif.get("horarios") or [])
+	else:
+		ja = set()
+	devidos = []
+	for horario, ativo in ((lembrete1, ativo1), (lembrete2, ativo2)):
+		if not ativo or not horario:
+			continue
+		if horario <= agora_hhmm and horario not in ja:
+			devidos.append(horario)
+	return devidos
+
+
 class PlanManager:
 	"""Plano de leitura da Bíblia em 1 ano (365 dias).
 
@@ -421,6 +467,65 @@ class PlanManager:
 			salvar_json_seguro(self.progressPath, self._progresso)
 		except Exception:
 			pass
+
+	def recarregar_progresso(self):
+		"""Relê plano_progresso.json do disco. O progresso em memória
+		pode ficar desatualizado quando outra parte do complemento
+		(o temporizador do lembrete) grava no arquivo — sem isso,
+		um salvamento depois apagaria o registro do lembrete já
+		avisado hoje e ele tocaria de novo."""
+		try:
+			dados = self._carregar_progresso()
+			if isinstance(dados, dict):
+				self._progresso = dados
+		except Exception:
+			pass
+
+	def get_lembretes(self):
+		"""Lembretes do plano: (horario1, ativo1, horario2, ativo2).
+		Horário vazio ou caixa desmarcada = lembrete desligado."""
+		l1 = _validar_horario_lembrete(self._progresso.get("lembrete1", "")) or ""
+		l2 = _validar_horario_lembrete(self._progresso.get("lembrete2", "")) or ""
+		return (l1, bool(self._progresso.get("lembrete1_ativo", False)),
+			l2, bool(self._progresso.get("lembrete2_ativo", False)))
+
+	def set_lembretes(self, horario1, ativo1, horario2, ativo2):
+		"""Guarda os horários e as caixas dos lembretes em
+		plano_progresso.json (chaves lembrete1, lembrete1_ativo,
+		lembrete2, lembrete2_ativo). Horário inválido levanta
+		ValueError — o diálogo valida antes e mostra o erro."""
+		h1 = _validar_horario_lembrete(horario1)
+		h2 = _validar_horario_lembrete(horario2)
+		if h1 is None or h2 is None:
+			raise ValueError("Horário inválido. Use o formato HH:MM, por exemplo 08:00.")
+		self._progresso["lembrete1"] = h1
+		self._progresso["lembrete1_ativo"] = bool(ativo1)
+		self._progresso["lembrete2"] = h2
+		self._progresso["lembrete2_ativo"] = bool(ativo2)
+		self._salvar_progresso()
+
+	def lembrete_notificado_hoje(self):
+		"""Registro de quais horários já foram notificados hoje:
+		{"data": "2026-12-26", "horarios": ["08:00"]}."""
+		notif = self._progresso.get("lembrete_notificado")
+		if isinstance(notif, dict):
+			return notif
+		return {"data": "", "horarios": []}
+
+	def registrar_lembrete_notificado(self, horario):
+		"""Marca um horário como já notificado hoje, para não
+		repetir no mesmo dia. Se o registro é de outro dia,
+		começa de novo."""
+		hoje = datetime.date.today().isoformat()
+		notif = self.lembrete_notificado_hoje()
+		if notif.get("data") != hoje:
+			notif = {"data": hoje, "horarios": []}
+		horarios = list(notif.get("horarios") or [])
+		if horario not in horarios:
+			horarios.append(horario)
+		notif["horarios"] = horarios
+		self._progresso["lembrete_notificado"] = notif
+		self._salvar_progresso()
 
 	def total_dias(self):
 		return len(self.dias)
@@ -587,7 +692,14 @@ class PlanManager:
 			self.readManager.remove_many(list(self._capitulo_para_dia.keys()))
 		except Exception:
 			pass
+		# Os lembretes não são apagados: restaurar só zera o
+		# progresso. O registro de "já avisado hoje" é apagado
+		# junto, porque o dia 1 volta a estar pendente.
+		lembretes = {chave: self._progresso.get(chave) for chave in
+			("lembrete1", "lembrete1_ativo", "lembrete2", "lembrete2_ativo")
+			if chave in self._progresso}
 		self._progresso = {"dia_atual": 1, "iniciado": False}
+		self._progresso.update(lembretes)
 		self._salvar_progresso()
 
 
