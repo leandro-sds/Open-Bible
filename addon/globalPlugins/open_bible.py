@@ -316,6 +316,126 @@ class ReadChaptersManager:
 		except Exception:
 			pass
 
+_MESES_PT = ("janeiro", "fevereiro", "março", "abril", "maio", "junho",
+	"julho", "agosto", "setembro", "outubro", "novembro", "dezembro")
+
+
+def _data_do_dia_plano(dia):
+	"""Dia 1 = 1 de janeiro; dia 360 = 26 de dezembro (ano não bissexto)."""
+	base = datetime.date(2026, 1, 1)
+	return base + datetime.timedelta(days=dia - 1)
+
+
+def _data_do_dia_plano_texto(dia):
+	data = _data_do_dia_plano(dia)
+	return f"{data.day} de {_MESES_PT[data.month - 1]}"
+
+
+class PlanManager:
+	"""Plano de leitura da Bíblia em 1 ano (365 dias).
+
+	O plano em si (lista de referências) vem de plano_leitura.json, que
+	acompanha o complemento. O progresso (dia atual e se o plano já foi
+	iniciado) fica em plano_progresso.json, na pasta de dados do NVDA,
+	como os outros dados do usuário — e entra no backup junto com eles.
+
+	Um dia só está concluído quando TODOS os capítulos dele já foram
+	lidos (capitulos_lidos.json, via ReadChaptersManager). Não há botão
+	para marcar o dia à mão: a leitura do capítulo é que marca."""
+	def __init__(self, readManager):
+		self.readManager = readManager
+		self.path = os.path.join(PLUGIN_BASE_DIR, "plano_leitura.json")
+		self.progressPath = os.path.join(NVDA_CONFIG_BASE, "plano_progresso.json")
+		self.dias = {}
+		self._capitulo_para_dia = {}
+		self._carregar_plano()
+		self._progresso = self._carregar_progresso()
+
+	def _carregar_plano(self):
+		try:
+			with open(self.path, "r", encoding="utf-8") as f:
+				dados = json.load(f)
+			for d in dados.get("dias", []):
+				n = int(d["dia"])
+				leituras = [(l["livro"], int(l["capitulo"])) for l in d.get("leituras", [])]
+				self.dias[n] = leituras
+				for sigla, cap in leituras:
+					self._capitulo_para_dia[(sigla, cap)] = n
+		except Exception:
+			self.dias = {}
+			self._capitulo_para_dia = {}
+
+	def _carregar_progresso(self):
+		try:
+			if os.path.exists(self.progressPath):
+				with open(self.progressPath, "r", encoding="utf-8") as f:
+					dados = json.load(f)
+				if isinstance(dados, dict):
+					return dados
+		except Exception:
+			pass
+		return {"dia_atual": 1, "iniciado": False}
+
+	def _salvar_progresso(self):
+		try:
+			_ensure_addon_config_dir()
+			salvar_json_seguro(self.progressPath, self._progresso)
+		except Exception:
+			pass
+
+	def total_dias(self):
+		return len(self.dias)
+
+	def dia(self, n):
+		return list(self.dias.get(n, []))
+
+	def dia_do_capitulo(self, livro, capitulo):
+		return self._capitulo_para_dia.get((livro, capitulo))
+
+	def dia_concluido(self, n):
+		leituras = self.dias.get(n, [])
+		if not leituras:
+			return False
+		return all(self.readManager.is_read(livro, cap) for livro, cap in leituras)
+
+	def foi_iniciado(self):
+		return bool(self._progresso.get("iniciado"))
+
+	def get_dia_atual(self):
+		try:
+			n = int(self._progresso.get("dia_atual", 1))
+		except Exception:
+			n = 1
+		if self.dias:
+			return min(max(n, 1), 365)
+		return 1
+
+	def set_dia_atual(self, n, iniciado=True):
+		n = min(max(int(n), 1), 365)
+		self._progresso["dia_atual"] = n
+		if iniciado:
+			self._progresso["iniciado"] = True
+		self._salvar_progresso()
+
+	def proximo_pendente(self, apos=None):
+		"""Próximo dia pendente depois de `apos` (ou do dia atual). Se
+		não houver nenhum depois, volta para o primeiro pendente do
+		começo — assim quem está no dia 360 e o conclui vai para o 361,
+		e não volta para o dia 1."""
+		inicio = (apos if apos is not None else self.get_dia_atual()) + 1
+		for n in list(range(inicio, 366)) + list(range(1, inicio)):
+			if n in self.dias and not self.dia_concluido(n):
+				return n
+		return None
+
+	def avancar_dia_atual(self):
+		"""Depois de concluir o dia atual, avança para o próximo pendente."""
+		if self.dia_concluido(self.get_dia_atual()):
+			prox = self.proximo_pendente(self.get_dia_atual())
+			if prox is not None:
+				self.set_dia_atual(prox)
+
+
 def ocultar_pasta(caminho):
 	"""Marca uma pasta como Oculta pro Windows (atributo nativo do
 	sistema de arquivos) — some da visão padrão do Explorer, sem afetar
@@ -756,6 +876,7 @@ class BibliaFrame(wx.Frame):
 		self.configManager = configManager
 		self.favoritesManager = favoritesManager
 		self.readManager = ReadChaptersManager()
+		self.planManager = PlanManager(self.readManager)
 		self.versaoAtual = versaoAtual
 
 		self.nivel = "livros"
@@ -780,6 +901,14 @@ class BibliaFrame(wx.Frame):
 		self.lidosLista = []
 		self.lidosPaginaAtual = 0
 		self.lidosItensPorPagina = 15
+
+		self.planoDiaAtual = None
+		self.planoLeituras = []
+		self._leituraDoPlano = False
+		try:
+			self._diasConcluidosAnunciados = {n for n in range(1, 366) if self.planManager.dia_concluido(n)}
+		except Exception:
+			self._diasConcluidosAnunciados = set()
 
 		self._ultimoLivroSelecionado = None
 		self._ultimoCapituloSelecionado = None
@@ -815,6 +944,8 @@ class BibliaFrame(wx.Frame):
 		miAbrirFavoritos = menuArquivo.Append(wx.ID_ANY, "&Abrir favoritos\tCtrl+Shift+F", "Abrir favoritos (em qualquer janela)")
 		miMarcarLido = menuArquivo.Append(wx.ID_ANY, "Marcar/Desmarcar capítulo como lido\tCtrl+M", "Alternar status de leitura do capítulo atual")
 		miListarLidos = menuArquivo.Append(wx.ID_ANY, "Listar capítulos lidos\tCtrl+Shift+M", "Exibir histórico de capítulos lidos")
+		miPlano = menuArquivo.Append(wx.ID_ANY, "Plano de leitura\tCtrl+Shift+P", "Abrir o plano de leitura da Bíblia em 1 ano")
+		miIrParaDiaPlano = menuArquivo.Append(wx.ID_ANY, "Ir para o dia do plano...", "Escolher o dia do plano de leitura")
 		miDevocional = menuArquivo.Append(wx.ID_ANY, "&Devocional do dia\tCtrl+D",
 			"Mostra o devocional do dia da Rádio Maior Amor")
 		miGerenciarBiblias = menuArquivo.Append(wx.ID_ANY, "&Gerenciar Bíblias...\tCtrl+G", "Abrir o gerenciador de versões da Bíblia")
@@ -912,6 +1043,7 @@ class BibliaFrame(wx.Frame):
 		self.btnPagAnterior = wx.Button(mainPanel, label="Página Anterior")
 		self.btnPagProxima = wx.Button(mainPanel, label="Próxima Página")
 		self.btnLimparBusca = wx.Button(mainPanel, label="Limpar Busca")
+		self.btnIrParaDiaPlano = wx.Button(mainPanel, label="Ir para o dia do plano")
 
 		self._gruposBotoes = []  # (StaticBox, StaticBoxSizer, [botões]) — usado pra retemar e mostrar/esconder
 
@@ -935,6 +1067,7 @@ class BibliaFrame(wx.Frame):
 		_grupo("Livro", [self.btnLivroAnterior, self.btnProximoLivro])
 		_grupo("Busca", [self.btnBuscar, self.btnLimparBusca, self.btnPagAnterior, self.btnPagProxima])
 		_grupo("Favoritos", [self.btnFavoritos])
+		_grupo("Plano de leitura", [self.btnIrParaDiaPlano])
 
 		navSizer.Add(self.btnSizer, 0, wx.EXPAND | wx.ALL, 4)
 		mainSizer.Add(navSizer, 3, wx.EXPAND)
@@ -993,6 +1126,7 @@ class BibliaFrame(wx.Frame):
 		self.btnPagAnterior.Bind(wx.EVT_BUTTON, lambda e: self.paginaAnterior() if self.nivel == "busca" else self.paginaFavoritosAnterior())
 		self.btnPagProxima.Bind(wx.EVT_BUTTON, lambda e: self.paginaProxima() if self.nivel == "busca" else self.paginaFavoritosProxima())
 		self.btnLimparBusca.Bind(wx.EVT_BUTTON, lambda e: self.limparBusca())
+		self.btnIrParaDiaPlano.Bind(wx.EVT_BUTTON, lambda e: self.irParaDiaPlano())
 
 		self.Bind(wx.EVT_MENU, lambda e: self.buscar(), miBuscar)
 		self.Bind(wx.EVT_MENU, lambda e: self.irParaReferencia(), miIrPara)
@@ -1004,6 +1138,8 @@ class BibliaFrame(wx.Frame):
 		self.Bind(wx.EVT_MENU, lambda e: self._navToFavoritos(), miAbrirFavoritos)
 		self.Bind(wx.EVT_MENU, lambda e: self.toggleMarcarCapituloLido(), miMarcarLido)
 		self.Bind(wx.EVT_MENU, lambda e: self._navToLidos(), miListarLidos)
+		self.Bind(wx.EVT_MENU, lambda e: self.abrirPlano(), miPlano)
+		self.Bind(wx.EVT_MENU, lambda e: self.irParaDiaPlano(), miIrParaDiaPlano)
 		self.Bind(wx.EVT_MENU, lambda e: self.voltar(), miVoltar)
 		self.Bind(wx.EVT_MENU, lambda e: self.capituloAnterior(), miAntCap)
 		self.Bind(wx.EVT_MENU, lambda e: self.proximoCapitulo(), miProxCap)
@@ -1036,6 +1172,7 @@ class BibliaFrame(wx.Frame):
 			(wx.ACCEL_CTRL | wx.ACCEL_SHIFT, ord('F'), miAbrirFavoritos.GetId()),
 			(wx.ACCEL_CTRL, ord('M'), miMarcarLido.GetId()),
 			(wx.ACCEL_CTRL | wx.ACCEL_SHIFT, ord('M'), miListarLidos.GetId()),
+			(wx.ACCEL_CTRL | wx.ACCEL_SHIFT, ord('P'), miPlano.GetId()),
 			(wx.ACCEL_CTRL, ord('G'), miGerenciarBiblias.GetId()),
 			(wx.ACCEL_CTRL, ord('B'), miBackup.GetId()),
 			(wx.ACCEL_CTRL, ord('D'), miDevocional.GetId()),
@@ -1766,6 +1903,7 @@ class BibliaFrame(wx.Frame):
 			("Ctrl+Shift+F", "Abrir favoritos"),
 			("Ctrl+M", "Marcar capítulo como lido"),
 			("Ctrl+Shift+M", "Listar capítulos lidos"),
+			("Ctrl+Shift+P", "Plano de leitura da Bíblia em 1 ano"),
 			("Ctrl+G", "Gerenciar Bíblias"),
 			("Ctrl+B", "Backup e Restauração"),
 			("Ctrl+D", "Devocional do dia (Rádio Maior Amor)"),
@@ -1803,7 +1941,7 @@ class BibliaFrame(wx.Frame):
 		dlg.Destroy()
 
 		try:
-			if self.nivel in ("livros", "capitulos", "versiculos", "busca", "favoritos") and self.lista:
+			if self.nivel in ("livros", "capitulos", "versiculos", "busca", "favoritos", "plano", "planoDia") and self.lista:
 				self.lista.SetFocus()
 			else:
 				self.txtLeitura.SetFocus()
@@ -1983,7 +2121,8 @@ class BibliaFrame(wx.Frame):
 			"selecao_index": self.lista.GetSelection(),
 			"resultadosBusca": self.resultadosBusca if self.nivel == "busca" else None,
 			"paginaAtual": self.paginaAtual if self.nivel == "busca" else None,
-			"ultimoContextoBusca": self.ultimoContextoBusca
+			"ultimoContextoBusca": self.ultimoContextoBusca,
+			"plano_dia": getattr(self, "planoDiaAtual", None)
 		}
 		self._navigationStack.append(state)
 
@@ -2057,6 +2196,26 @@ class BibliaFrame(wx.Frame):
 				pass
 			return True
 
+		if nivel == "plano":
+			self.mostrarPlano()
+			try:
+				if state["selecao_index"] != wx.NOT_FOUND:
+					self.lista.SetSelection(state["selecao_index"])
+					wx.CallAfter(self._ensureListFocus)
+			except Exception:
+				pass
+			return True
+
+		if nivel == "planoDia":
+			self.mostrarPlanoDia(state.get("plano_dia") or self.planoDiaAtual or 1)
+			try:
+				if state["selecao_index"] != wx.NOT_FOUND:
+					self.lista.SetSelection(state["selecao_index"])
+					wx.CallAfter(self._ensureListFocus)
+			except Exception:
+				pass
+			return True
+
 		return False
 
 	def _updateVisibleButtons(self, visible_buttons):
@@ -2064,7 +2223,7 @@ class BibliaFrame(wx.Frame):
 			self.btnLivroAnterior, self.btnAnterior, self.btnMarcarLido, self.btnProximo, self.btnProximoLivro,
 			self.btnCopiar, self.btnAdicionarNota, self.btnRemoverNota, self.btnBuscar,
 			self.btnFavoritos, self.btnPagAnterior, self.btnPagProxima,
-			self.btnLimparBusca
+			self.btnLimparBusca, self.btnIrParaDiaPlano
 		]
 
 		visible_set = set(visible_buttons)
@@ -2091,6 +2250,7 @@ class BibliaFrame(wx.Frame):
 
 	def mostrarLivros(self, announce=True):
 		self._pararLeituraSeAtiva()
+		self._leituraDoPlano = False
 		self._navigationStack.clear()
 		self.nivel = "livros"
 		self._trocarLista(usarListBox=False)
@@ -2141,6 +2301,7 @@ class BibliaFrame(wx.Frame):
 
 	def mostrarCapitulos(self, livro):
 		self._pararLeituraSeAtiva()
+		self._leituraDoPlano = False
 		self.nivel = "capitulos"
 		self._trocarLista(usarListBox=True)
 		self._limparSelecao()
@@ -2280,6 +2441,19 @@ class BibliaFrame(wx.Frame):
 		self._resetMarksForLevel()
 		self.livroAtual = livro
 		self.capituloAtual = capitulo
+
+		# Leitura do plano: abrir o capítulo já marca ele como lido, e
+		# quando o último capítulo do dia é lido o dia fica concluído.
+		if getattr(self, "_leituraDoPlano", False):
+			try:
+				self.readManager.mark_read(livro, capitulo)
+			except Exception:
+				pass
+			dia = self.planManager.dia_do_capitulo(livro, capitulo)
+			if dia and self.planManager.dia_concluido(dia) and dia not in self._diasConcluidosAnunciados:
+				self._diasConcluidosAnunciados.add(dia)
+				self.planManager.avancar_dia_atual()
+				wx.CallAfter(self.anunciar, f"Dia {dia} de 365 concluído!")
 
 		try:
 			self._lastVisitedBook = livro
@@ -2456,6 +2630,30 @@ class BibliaFrame(wx.Frame):
 				self.mostrarVersiculos(item["livro"], item["capitulo"])
 			return
 
+		if self.nivel == "plano":
+			dia = idx + 1
+			if 1 <= dia <= 365:
+				self._push_navigation_state()
+				self.mostrarPlanoDia(dia)
+			return
+
+		if self.nivel == "planoDia":
+			if 0 <= idx < len(self.planoLeituras):
+				sigla, cap = self.planoLeituras[idx]
+				caps_livro = self.bibleManager.bible_tree.get(sigla)
+				if not caps_livro:
+					wx.MessageBox(f"O livro de {NOMES_LIVROS.get(sigla, sigla)} não está disponível nesta versão da Bíblia.", "Indisponível", wx.OK | wx.ICON_WARNING)
+					return
+				if cap not in caps_livro:
+					wx.MessageBox(f"Capítulo {cap} não encontrado em {NOMES_LIVROS.get(sigla, sigla)}.", "Erro", wx.OK | wx.ICON_ERROR)
+					return
+				self._ultimoLivroSelecionado = sigla
+				self._ultimoCapituloSelecionado = cap
+				self._leituraDoPlano = True
+				self._push_navigation_state()
+				self.mostrarVersiculos(sigla, cap)
+			return
+
 	def abrirEditorTexto(self):
 		self._pararLeituraSeAtiva()
 		idx = self.lista.GetSelection()
@@ -2560,7 +2758,7 @@ class BibliaFrame(wx.Frame):
 			self._ultimoLivroSelecionado = self.livroAtual
 			self.mostrarLivros()
 			self._bip()  # avisa: próximo Escape fecha o programa
-		elif self.nivel in ("busca", "favoritos", "lidos"):
+		elif self.nivel in ("busca", "favoritos", "lidos", "plano", "planoDia"):
 			self.mostrarLivros()
 			self._bip()  # avisa: próximo Escape fecha o programa
 		else:
@@ -3544,6 +3742,7 @@ class BibliaFrame(wx.Frame):
 
 	def mostrarFavoritos(self):
 		self._pararLeituraSeAtiva()
+		self._leituraDoPlano = False
 		self.nivel = "favoritos"
 		self._trocarLista(usarListBox=True)
 		self._resetMarksForLevel()
@@ -3592,6 +3791,7 @@ class BibliaFrame(wx.Frame):
 
 	def mostrarCapitulosLidos(self):
 		self._pararLeituraSeAtiva()
+		self._leituraDoPlano = False
 		self.nivel = "lidos"
 		self._trocarLista(usarListBox=True)
 		self._resetMarksForLevel()
@@ -3664,6 +3864,178 @@ class BibliaFrame(wx.Frame):
 			if self.lidosPaginaAtual < totalPaginas:
 				self.lidosPaginaAtual += 1
 				self.mostrarCapitulosLidos()
+
+	def _updateButtonsForPlano(self):
+		self.btnAnterior.Disable()
+		self.btnProximo.Disable()
+		self.btnCopiar.Disable()
+		self.btnAdicionarNota.Disable()
+		self.btnRemoverNota.Disable()
+		self.btnMarcarLido.Disable()
+		self.btnPagAnterior.Disable()
+		self.btnPagProxima.Disable()
+		self.btnLimparBusca.Disable()
+		self.btnBuscar.Enable()
+		self.btnFavoritos.Enable()
+
+		self._updateVisibleButtons([
+			self.btnIrParaDiaPlano, self.btnBuscar, self.btnFavoritos
+		])
+
+	def mostrarPlano(self):
+		"""Lista rolável com os 365 dias do plano, um por linha, com a
+		data e quantos capítulos tem o dia. O dia atual fica selecionado.
+		Um dia concluído mostra 'concluído' no fim da linha."""
+		self._pararLeituraSeAtiva()
+		self.nivel = "plano"
+		self._leituraDoPlano = False
+		self._trocarLista(usarListBox=True)
+		self._limparSelecao()
+		self._resetMarksForLevel()
+		self.planoDiaAtual = None
+
+		linhas = []
+		for n in range(1, 366):
+			leituras = self.planManager.dia(n)
+			palavra = "capítulo" if len(leituras) == 1 else "capítulos"
+			sufixo = " — concluído" if self.planManager.dia_concluido(n) else ""
+			linhas.append(f"Dia {n} de 365 — {_data_do_dia_plano_texto(n)} — {len(leituras)} {palavra}{sufixo}")
+
+		self.lista.Freeze()
+		self.lista.Clear()
+		if linhas:
+			self.lista.AppendItems(linhas)
+		self.lista.Thaw()
+
+		atual = self.planManager.get_dia_atual()
+		self.lista.SetSelection(atual - 1)
+		self.lista.EnsureVisible(atual - 1)
+
+		self.SetTitle("Open Bible" + (f" – {self.versaoAtual}" if self.versaoAtual else "") + " – Plano de leitura")
+		self._updateButtonsForPlano()
+		wx.CallAfter(self._ensureListFocus)
+
+		try:
+			self._atualizarContexto(livro=None, capitulo=None)
+			self.txtLeitura.Freeze()
+			self.txtLeitura.SetValue("\n".join(linhas))
+			self.txtLeitura.ShowPosition(0)
+			self.txtLeitura.Thaw()
+		except Exception:
+			pass
+		self.leituraIndice = 0
+		self._leituraTotalVersos = 0
+		self.anunciar(f"Plano de leitura. Dia {atual} de 365.")
+
+	def mostrarPlanoDia(self, dia):
+		"""Leituras de um dia do plano. Enter numa leitura abre o
+		capítulo; Esc volta para a lista de dias."""
+		self._pararLeituraSeAtiva()
+		self.nivel = "planoDia"
+		self._leituraDoPlano = False
+		self._trocarLista(usarListBox=True)
+		self._limparSelecao()
+		self._resetMarksForLevel()
+		self.planoDiaAtual = dia
+		self.planoLeituras = self.planManager.dia(dia)
+
+		linhas = []
+		for sigla, cap in self.planoLeituras:
+			nome = NOMES_LIVROS.get(sigla, sigla)
+			marcado = " — lido" if self.readManager.is_read(sigla, cap) else ""
+			linhas.append(f"{nome} {cap}{marcado}")
+
+		self.lista.Freeze()
+		self.lista.Clear()
+		if linhas:
+			self.lista.AppendItems(linhas)
+		self.lista.Thaw()
+
+		if linhas:
+			self.lista.SetSelection(0)
+		else:
+			self.lista.SetSelection(wx.NOT_FOUND)
+
+		concluido = self.planManager.dia_concluido(dia)
+		sufixo = " — concluído" if concluido else ""
+		self.SetTitle("Open Bible" + (f" – {self.versaoAtual}" if self.versaoAtual else "") + f" – Plano de leitura, dia {dia} de 365{sufixo}")
+		self._updateButtonsForPlano()
+		wx.CallAfter(self._ensureListFocus)
+
+		try:
+			self._atualizarContexto(livro=None, capitulo=None)
+			self.txtLeitura.Freeze()
+			self.txtLeitura.SetValue("\n".join(linhas))
+			self.txtLeitura.ShowPosition(0)
+			self.txtLeitura.Thaw()
+		except Exception:
+			pass
+		self.leituraIndice = 0
+		self._leituraTotalVersos = 0
+		self.anunciar(f"Dia {dia} de 365, {_data_do_dia_plano_texto(dia)}.{' Concluído.' if concluido else ''}")
+
+	def abrirPlano(self):
+		"""Abre o plano de leitura. Na primeira vez, pergunta em qual
+		dia começar (o botão 'Iniciar plano'): o plano não começa
+		sozinho num dia fixo — quem escolhe o dia é o leitor."""
+		self._pararLeituraSeAtiva()
+		if not self.planManager.total_dias():
+			wx.MessageBox("O plano de leitura não foi encontrado neste complemento.", "Plano de leitura", wx.OK | wx.ICON_ERROR)
+			return
+		if not self.planManager.foi_iniciado():
+			while True:
+				dlg = wx.TextEntryDialog(self, "Iniciar plano de leitura\n\nDigite o dia inicial (1 a 365):", "Iniciar plano de leitura")
+				self._bind_global_shortcuts_to_dialog(dlg)
+				if dlg.ShowModal() == wx.ID_OK:
+					texto = dlg.GetValue().strip()
+					dlg.Destroy()
+					try:
+						dia = int(texto)
+					except ValueError:
+						wx.MessageBox("Digite um número de 1 a 365.", "Erro", wx.OK | wx.ICON_ERROR)
+						continue
+					if not 1 <= dia <= 365:
+						wx.MessageBox("Digite um número de 1 a 365.", "Erro", wx.OK | wx.ICON_ERROR)
+						continue
+					self.planManager.set_dia_atual(dia)
+					break
+				else:
+					dlg.Destroy()
+					return
+		self._push_navigation_state()
+		self.mostrarPlano()
+
+	def irParaDiaPlano(self):
+		"""Escolhe o dia do plano (1 a 365) e abre a lista nele."""
+		self._pararLeituraSeAtiva()
+		if not self.planManager.total_dias():
+			wx.MessageBox("O plano de leitura não foi encontrado neste complemento.", "Plano de leitura", wx.OK | wx.ICON_ERROR)
+			return
+		atual = self.planManager.get_dia_atual()
+		while True:
+			dlg = wx.TextEntryDialog(self, "Digite o dia do plano (1 a 365):", "Ir para o dia do plano", value=str(atual))
+			self._bind_global_shortcuts_to_dialog(dlg)
+			if dlg.ShowModal() == wx.ID_OK:
+				texto = dlg.GetValue().strip()
+				dlg.Destroy()
+				try:
+					dia = int(texto)
+				except ValueError:
+					wx.MessageBox("Digite um número de 1 a 365.", "Erro", wx.OK | wx.ICON_ERROR)
+					continue
+				if not 1 <= dia <= 365:
+					wx.MessageBox("Digite um número de 1 a 365.", "Erro", wx.OK | wx.ICON_ERROR)
+					continue
+				self.planManager.set_dia_atual(dia)
+				break
+			else:
+				dlg.Destroy()
+				return
+		if self.nivel in ("plano", "planoDia"):
+			self._navigationStack = [s for s in self._navigationStack if s.get("nivel") != "planoDia"]
+			self.mostrarPlano()
+		else:
+			self.abrirPlano()
 
 	def onKeyDown(self, event):
 		keyCode = event.GetKeyCode()
@@ -3809,6 +4181,9 @@ class BibliaFrame(wx.Frame):
 			return
 		if ctrl and shift and not alt and keyCode == ord('M'):
 			self._navToLidos()
+			return
+		if ctrl and shift and not alt and keyCode == ord('P'):
+			self.abrirPlano()
 			return
 		if ctrl and not shift and not alt and keyCode == ord('T'):
 			self._alternarVersaoCiclico()
