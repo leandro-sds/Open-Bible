@@ -330,7 +330,10 @@ class PlanManager:
 
 	Um dia só está concluído quando TODOS os capítulos dele já foram
 	lidos (capitulos_lidos.json, via ReadChaptersManager). Não há botão
-	para marcar o dia à mão: a leitura do capítulo é que marca."""
+	para marcar o dia à mão. Um capítulo do plano só conta como lido
+	quando o leitor termina ele — apertando "Próximo" para avançar
+	para o próximo capítulo do dia, ou confirmando no diálogo de
+	conclusão do dia. Só abrir o capítulo para olhar não marca nada."""
 	def __init__(self, readManager):
 		self.readManager = readManager
 		self.path = os.path.join(PLUGIN_BASE_DIR, "plano_leitura.json")
@@ -2585,16 +2588,13 @@ class BibliaFrame(wx.Frame):
 		self.livroAtual = livro
 		self.capituloAtual = capitulo
 
-		# Leitura do plano: abrir o capítulo já marca ele como lido.
-		# O dia só fica concluído quando o leitor confirma no diálogo
-		# que aparece no botão "Próximo" do último capítulo do dia
-		# (_dialogoConcluirDiaPlano) — aqui não se anuncia o dia nem
-		# se avança para o próximo dia sozinho.
-		if getattr(self, "_leituraDoPlano", False):
-			try:
-				self.readManager.mark_read(livro, capitulo)
-			except Exception:
-				pass
+		# Leitura do plano: só abrir o capítulo NÃO marca ele como
+		# lido. O capítulo só conta como lido quando o leitor
+		# termina ele: apertando "Próximo" para avançar
+		# (_proximoCapituloPlano) ou confirmando no diálogo de
+		# conclusão do dia (_dialogoConcluirDiaPlano). Antes, abrir
+		# já marcava — e só navegar pelos capítulos marcava dias
+		# inteiros como concluídos sem o leitor ter lido nada.
 
 		try:
 			self._lastVisitedBook = livro
@@ -4367,7 +4367,9 @@ class BibliaFrame(wx.Frame):
 
 	def _proximoCapituloPlano(self):
 		"""Botão "Próximo" dentro da leitura do plano: vai para o
-		próximo capítulo do dia. No último capítulo do dia, abre o
+		próximo capítulo do dia. Apertar "Próximo" marca como lido
+		o capítulo que o leitor está deixando — só abrir um
+		capítulo não marca nada. No último capítulo do dia, abre o
 		diálogo de conclusão do dia — mas só se todos os capítulos
 		do dia já foram lidos; se ainda faltar algum, volta para o
 		primeiro capítulo não lido do dia."""
@@ -4382,6 +4384,15 @@ class BibliaFrame(wx.Frame):
 				break
 		if indice is None:
 			return
+		# Terminar o capítulo: apertar "Próximo" marca como lido o
+		# capítulo que o leitor está deixando. No último capítulo
+		# do dia, marcar aqui antes de conferir faz o diálogo de
+		# conclusão aparecer quando todos os capítulos do dia já
+		# foram terminados.
+		try:
+			self.readManager.mark_read(self.livroAtual, self.capituloAtual)
+		except Exception:
+			pass
 		if indice < len(leituras) - 1:
 			sigla, cap = leituras[indice + 1]
 			self._abrirCapituloPlano(sigla, cap)
