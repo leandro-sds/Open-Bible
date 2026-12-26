@@ -533,6 +533,13 @@ class PlanManager:
 		hoje = self.dia_hoje_plano()
 		if hoje <= 1:
 			return 0
+		# Antes da data de início não há atraso nenhum para
+		# contar: o dia de hoje ainda é o dia_inicial.
+		try:
+			if datetime.date.today() < self.get_data_inicio():
+				return 0
+		except Exception:
+			pass
 		perdidos = 0
 		for n in range(1, min(hoje, 366)):
 			if n in self.dias and not self.dia_concluido(n):
