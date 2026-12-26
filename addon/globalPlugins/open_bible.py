@@ -441,12 +441,36 @@ class PlanManager:
 		concluído); "N dia(s) perdido(s)" se o dia atual está atrás
 		do dia de hoje (o plano é por data: dia 1 = 1 de janeiro).
 		Calculado na hora, toda vez que a tela do dia é mostrada —
-		não fica guardado em arquivo nenhum."""
+		não fica guardado em arquivo nenhum. O dia comparado aqui é
+		SEMPRE o dia atual do leitor (dia_atual), nunca o dia que
+		está sendo visto na tela: só olhar outro dia não muda onde
+		o leitor está.
+		Dois cuidados: (1) antes de o plano ser iniciado, ou sem os
+		dados do plano carregados, não há atraso nenhum para contar
+		— o número guardado vale 1 por padrão e diria centenas de
+		dias perdidos sem sentido; (2) se o dia guardado ficou para
+		trás de dias que já foram lidos por inteiro, o leitor está
+		na verdade além dele — usa-se o último dia concluído + 1."""
 		try:
 			hoje = datetime.date.today().timetuple().tm_yday
 		except Exception:
 			return "Em dia"
+		if not self.dias or not self.foi_iniciado():
+			return "Em dia"
 		atual = self.get_dia_atual()
+		# Avança por cima de dias já concluídos: quem já leu o dia
+		# de hoje por inteiro não pode estar "atrasado" por causa
+		# de um número guardado antigo.
+		try:
+			ultimo_concluido = 0
+			for n in range(365, 0, -1):
+				if self.dia_concluido(n):
+					ultimo_concluido = n
+					break
+			if ultimo_concluido + 1 > atual:
+				atual = ultimo_concluido + 1
+		except Exception:
+			pass
 		if atual <= 0 or atual >= hoje:
 			return "Em dia"
 		n = hoje - atual
@@ -1061,6 +1085,11 @@ class BibliaFrame(wx.Frame):
 		self.btnPagProxima = wx.Button(mainPanel, label="Próxima Página")
 		self.btnLimparBusca = wx.Button(mainPanel, label="Limpar Busca")
 		self.btnIrParaDiaPlano = wx.Button(mainPanel, label="Ir para o dia do plano")
+		# Situação do plano ("Em dia" / "N dias perdidos"): é um BOTÃO
+		# de verdade, não um campo de texto — o leitor vai dar outra
+		# função a ele depois. Por enquanto, apertar ele só anuncia a
+		# situação. Só aparece na tela de um dia do plano.
+		self.btnStatusPlano = wx.Button(mainPanel, label="Em dia")
 		self.btnContinuarPlano = wx.Button(mainPanel, label="Continuar")
 
 		self._gruposBotoes = []  # (StaticBox, StaticBoxSizer, [botões]) — usado pra retemar e mostrar/esconder
@@ -1085,7 +1114,7 @@ class BibliaFrame(wx.Frame):
 		_grupo("Livro", [self.btnLivroAnterior, self.btnProximoLivro])
 		_grupo("Busca", [self.btnBuscar, self.btnLimparBusca, self.btnPagAnterior, self.btnPagProxima])
 		_grupo("Favoritos", [self.btnFavoritos])
-		_grupo("Plano de leitura", [self.btnIrParaDiaPlano, self.btnContinuarPlano])
+		_grupo("Plano de leitura", [self.btnIrParaDiaPlano, self.btnStatusPlano, self.btnContinuarPlano])
 
 		navSizer.Add(self.btnSizer, 0, wx.EXPAND | wx.ALL, 4)
 		mainSizer.Add(navSizer, 3, wx.EXPAND)
@@ -1118,23 +1147,6 @@ class BibliaFrame(wx.Frame):
 		self.txtLeitura.SetInsertionPoint(0)
 		mainSizer.Add(self.txtLeitura, 1, wx.EXPAND | wx.ALL, 8)
 
-		# Situação do plano ("Em dia" / "N dias perdidos"): campo de
-		# texto só de leitura, só na tela de um dia do plano. Fica
-		# escondido nas outras telas. É um controle separado para
-		# entrar na ordem de Tab: linha do dia (txtLeitura) → situação
-		# → lista de leituras → Continuar.
-		self.txtStatusPlano = wx.TextCtrl(
-			mainPanel,
-			style=wx.TE_READONLY,
-			name="Situação do plano de leitura"
-		)
-		try:
-			self.txtStatusPlano.SetFont(fontRead)
-		except Exception:
-			pass
-		mainSizer.Insert(3, self.txtStatusPlano, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
-		self.txtStatusPlano.Hide()
-
 		mainPanel.SetSizer(mainSizer)
 
 		self._versosLista = []
@@ -1162,6 +1174,7 @@ class BibliaFrame(wx.Frame):
 		self.btnPagProxima.Bind(wx.EVT_BUTTON, lambda e: self.paginaProxima() if self.nivel == "busca" else self.paginaFavoritosProxima())
 		self.btnLimparBusca.Bind(wx.EVT_BUTTON, lambda e: self.limparBusca())
 		self.btnIrParaDiaPlano.Bind(wx.EVT_BUTTON, lambda e: self.irParaDiaPlano())
+		self.btnStatusPlano.Bind(wx.EVT_BUTTON, lambda e: self.anunciar(self.planManager.status_em_dia()))
 		self.btnContinuarPlano.Bind(wx.EVT_BUTTON, lambda e: self.continuarPlanoDia())
 
 		self.Bind(wx.EVT_MENU, lambda e: self.buscar(), miBuscar)
@@ -1776,15 +1789,6 @@ class BibliaFrame(wx.Frame):
 	def _trocarLista(self, usarListBox):
 		# Lista única — nada a fazer
 		self.lista = self._listaBox
-		# A situação do plano só aparece na tela de um dia do plano;
-		# toda troca de tela esconde ela primeiro, e o mostrarPlanoDia
-		# mostra de novo.
-		try:
-			if getattr(self, "txtStatusPlano", None) is not None:
-				self.txtStatusPlano.Hide()
-				self.txtStatusPlano.GetParent().Layout()
-		except Exception:
-			pass
 
 	def _alternarTema(self, checked):
 		try:
@@ -2268,7 +2272,8 @@ class BibliaFrame(wx.Frame):
 			self.btnLivroAnterior, self.btnAnterior, self.btnMarcarLido, self.btnProximo, self.btnProximoLivro,
 			self.btnCopiar, self.btnAdicionarNota, self.btnRemoverNota, self.btnBuscar,
 			self.btnFavoritos, self.btnPagAnterior, self.btnPagProxima,
-			self.btnLimparBusca, self.btnIrParaDiaPlano, self.btnContinuarPlano
+			self.btnLimparBusca, self.btnIrParaDiaPlano, self.btnStatusPlano,
+			self.btnContinuarPlano
 		]
 
 		visible_set = set(visible_buttons)
@@ -3951,7 +3956,11 @@ class BibliaFrame(wx.Frame):
 		# plano, o Esc já volta para a lista de dias, então o botão
 		# "Ir para o dia do plano" também não é preciso nas leituras.
 		if self.nivel == "planoDia":
-			botoes = [self.btnContinuarPlano]
+			# Na tela de um dia só ficam o botão de situação e o
+			# Continuar. O "Ir para o dia do plano" NÃO aparece aqui:
+			# o Esc já volta para a lista de dias.
+			botoes = [self.btnStatusPlano, self.btnContinuarPlano]
+			self.btnStatusPlano.Enable()
 			self.btnContinuarPlano.Enable()
 		else:
 			botoes = [self.btnIrParaDiaPlano]
@@ -4040,13 +4049,13 @@ class BibliaFrame(wx.Frame):
 		self.SetTitle("Open Bible" + (f" – {self.versaoAtual}" if self.versaoAtual else "") + f" – Plano de leitura, dia {dia} de 365{sufixo}")
 		self._updateButtonsForPlano()
 		# Ordem de Tab na tela do dia: linha do dia (txtLeitura) →
-		# situação → lista de leituras → Continuar.
+		# botão de situação → lista de leituras → Continuar. O botão
+		# "Ir para o dia do plano" fica escondido nesta tela.
 		try:
-			self.txtStatusPlano.SetValue(status)
-			self.txtStatusPlano.Show()
-			self.txtStatusPlano.GetParent().Layout()
-			self.txtStatusPlano.MoveAfterInTabOrder(self.txtLeitura)
-			self.lista.MoveAfterInTabOrder(self.txtStatusPlano)
+			self.btnStatusPlano.SetLabel(status)
+			self.btnIrParaDiaPlano.Hide()
+			self.btnStatusPlano.MoveAfterInTabOrder(self.txtLeitura)
+			self.lista.MoveAfterInTabOrder(self.btnStatusPlano)
 			self.btnContinuarPlano.MoveAfterInTabOrder(self.lista)
 		except Exception:
 			pass
@@ -4124,8 +4133,12 @@ class BibliaFrame(wx.Frame):
 				if not 1 <= dia <= 365:
 					wx.MessageBox("Digite um número de 1 a 365.", "Erro", wx.OK | wx.ICON_ERROR)
 					continue
-				self.planManager.set_dia_atual(dia)
-				break
+					# Só vai até o dia para VER — não muda o dia atual
+					# do leitor. Antes, pular para outro dia mudava onde
+					# o leitor estava e a situação ("Em dia" / "dias
+					# perdidos") passava a ser calculada a partir do dia
+					# visto, não do dia de verdade.
+					break
 			else:
 				dlg.Destroy()
 				return
