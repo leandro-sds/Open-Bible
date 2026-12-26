@@ -307,6 +307,20 @@ class ReadChaptersManager:
 		self._lidos_set.discard((livro, capitulo))
 		self._save()
 
+	def remove_many(self, pares):
+		"""Remove vários capítulos de uma vez, com um só
+		salvamento — usado só pela restauração do plano, para
+		desmarcar os capítulos do plano em capitulos_lidos.json."""
+		pares = set(pares)
+		if not pares:
+			return
+		self.lidos = [
+			item for item in self.lidos
+			if (item["livro"], item["capitulo"]) not in pares
+		]
+		self._lidos_set -= pares
+		self._save()
+
 	def all(self):
 		return list(self.lidos)
 
@@ -562,10 +576,17 @@ class PlanManager:
 	def restaurar_plano(self):
 		"""Volta o plano para os padrões: dia atual 1, plano não
 		iniciado, dia inicial e data de início apagados — na
-		próxima vez a tela de boas-vindas aparece de novo. Só
-		mexe em plano_progresso.json: capitulos_lidos.json (o
-		histórico global de capítulos lidos, usado também fora do
-		plano) não é tocado."""
+		próxima vez a tela de boas-vindas aparece de novo. Também
+		desmarca os capítulos do plano em capitulos_lidos.json
+		(quem só abriu um capítulo para olhar, sem terminar, não
+		fica com ele marcado) — capítulos fora do plano, lidos na
+		leitura normal, são mantidos. Atenção: se o leitor leu de
+		verdade um capítulo do plano fora do plano, restaurar
+		também desmarca esse capítulo."""
+		try:
+			self.readManager.remove_many(list(self._capitulo_para_dia.keys()))
+		except Exception:
+			pass
 		self._progresso = {"dia_atual": 1, "iniciado": False}
 		self._salvar_progresso()
 
@@ -4136,10 +4157,11 @@ class BibliaFrame(wx.Frame):
 		perdidos"): nome do plano, dia atual com a porcentagem,
 		data de início (a data do dia 1) e data do término (a data
 		do dia 365), e o botão "Restaurar plano para os padrões".
-		Restaurar pede confirmação primeiro ("Tem certeza? ...")
-		e só apaga o progresso do plano em plano_progresso.json —
-		capitulos_lidos.json não é tocado. Depois de restaurar,
-		volta para a tela de boas-vindas."""
+		Restaurar pede confirmação primeiro ("Tem certeza? ..."):
+		apaga o progresso do plano em plano_progresso.json e
+		desmarca os capítulos do plano em capitulos_lidos.json —
+		capítulos lidos fora do plano são mantidos. Depois de
+		restaurar, volta para a tela de boas-vindas."""
 		pm = self.planManager
 		dia = pm.get_dia_atual()
 		porcentagem = int(dia * 100 / 365)
@@ -4152,7 +4174,7 @@ class BibliaFrame(wx.Frame):
 		btnFechar.Bind(wx.EVT_BUTTON, lambda e: dlg.EndModal(wx.ID_OK))
 
 		def _aoRestaurar(event):
-			confirmar = wx.MessageBox("Tem certeza? Isso apaga todo o progresso do plano e volta para o dia 1.", "Restaurar plano", wx.YES_NO | wx.ICON_WARNING)
+			confirmar = wx.MessageBox("Tem certeza? Isso apaga todo o progresso do plano, volta para o dia 1 e desmarca os capítulos do plano como não lidos.", "Restaurar plano", wx.YES_NO | wx.ICON_WARNING)
 			if confirmar != wx.YES:
 				return
 			pm.restaurar_plano()
