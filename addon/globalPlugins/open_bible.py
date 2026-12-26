@@ -1,4 +1,5 @@
 import wx
+import wx.adv
 import ctypes
 import globalPluginHandler
 import addonHandler
@@ -5517,6 +5518,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		super().__init__()
 		self._frame = None
 		self.menuItem = None
+		self._lembreteTimer = None
 
 		if gui and hasattr(gui, "mainFrame") and hasattr(gui.mainFrame, "sysTrayIcon"):
 			try:
@@ -5529,6 +5531,75 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		cm = ConfigManager()
 		if cm.get_speak_on_startup():
 			wx.CallLater(1500, self._speakRandomFavorite)
+
+		self._iniciarTimerLembretePlano()
+
+	def _iniciarTimerLembretePlano(self):
+		"""Verifica os lembretes do plano uma vez por minuto: um
+		wx.Timer leve, preso à janela principal do NVDA, parado
+		quando o complemento termina. Na carga, verifica também se
+		algum horário de hoje já passou (o computador pode ter
+		ligado depois da hora, ou o NVDA ter aberto depois dela)."""
+		try:
+			if not (gui and hasattr(gui, "mainFrame") and gui.mainFrame):
+				return
+			self._lembreteTimer = wx.Timer(gui.mainFrame)
+			gui.mainFrame.Bind(wx.EVT_TIMER, self._onLembreteTick, self._lembreteTimer)
+			self._lembreteTimer.Start(60000)
+			wx.CallLater(10000, self._verificarLembretePlano)
+		except Exception:
+			self._lembreteTimer = None
+
+	def _onLembreteTick(self, event):
+		self._verificarLembretePlano()
+
+	def _verificarLembretePlano(self):
+		"""Se algum lembrete do plano está devido (caixa marcada,
+		horário de hoje já passou, dia atual não concluído, ainda
+		não avisado hoje), mostra a notificação do Windows e
+		anuncia no NVDA, e marca o horário como avisado hoje. Lê
+		o progresso do disco a cada vez, para pegar mudanças
+		feitas na tela do plano sem precisar reiniciar o NVDA."""
+		try:
+			pm = PlanManager(ReadChaptersManager())
+		except Exception:
+			return
+		try:
+			if not pm.foi_iniciado() or not pm.dias:
+				return
+			dia = pm.get_dia_atual()
+			agora = datetime.datetime.now().strftime("%H:%M")
+			hoje = datetime.date.today().isoformat()
+			hora1, ativo1, hora2, ativo2 = pm.get_lembretes()
+			devidos = _lembretes_devidos(hora1, ativo1, hora2, ativo2, agora, hoje,
+				pm.lembrete_notificado_hoje(), pm.dia_concluido(dia))
+			for horario in devidos:
+				self._notificarLembretePlano(dia)
+				pm.registrar_lembrete_notificado(horario)
+			if devidos and self._frame is not None:
+				# A tela do plano, se estiver aberta, guardava o
+				# progresso antigo em memória: atualiza ela para
+				# não apagar o registro de "já avisado hoje".
+				try:
+					self._frame.planManager.recarregar_progresso()
+				except Exception:
+					pass
+		except Exception:
+			pass
+
+	def _notificarLembretePlano(self, dia):
+		"""Notificação do lembrete: toast do Windows e anúncio do NVDA."""
+		texto = f"Hora da leitura de hoje — Dia {dia} de 365"
+		try:
+			notificacao = wx.adv.NotificationMessage("Open Bible — Plano de leitura", texto)
+			notificacao.Show()
+		except Exception:
+			pass
+		try:
+			if ui:
+				ui.message(texto)
+		except Exception:
+			pass
 
 	def _speakRandomFavorite(self):
 		try:
@@ -5547,6 +5618,22 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			pass
 
 	def terminate(self):
+		try:
+			if getattr(self, "_lembreteTimer", None):
+				try:
+					if self._lembreteTimer.IsRunning():
+						self._lembreteTimer.Stop()
+				except Exception:
+					pass
+				try:
+					if gui and hasattr(gui, "mainFrame") and gui.mainFrame:
+						gui.mainFrame.Unbind(wx.EVT_TIMER, handler=self._onLembreteTick, source=self._lembreteTimer)
+				except Exception:
+					pass
+		except Exception:
+			pass
+		self._lembreteTimer = None
+
 		try:
 			if self.menuItem and gui and hasattr(gui.mainFrame, "sysTrayIcon"):
 				if hasattr(gui.mainFrame.sysTrayIcon, "toolsMenu"):
