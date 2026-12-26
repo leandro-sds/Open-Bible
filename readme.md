@@ -67,6 +67,7 @@ Ao retornar ao índice de livros, um bip curto avisa que o próximo Escape fecha
 - **Leitura contínua:** leitura automática sequencial do capítulo (`Ctrl+L`). Pausa e retoma a partir do versículo seguinte.
 - **Comparar versões:** compare um versículo entre diferentes versões lado a lado (`Ctrl+Shift+C`).
 - **Histórico de leitura:** marque capítulos como lidos e consulte o histórico (`Ctrl+M` / `Ctrl+Shift+M`).
+- **Plano de leitura da Bíblia em 1 ano:** leia a Bíblia toda, de Gênesis a Apocalipse, em 365 dias, com 3 a 5 capítulos por dia (`Ctrl+Shift+P` ou menu Arquivo). A lista mostra os 365 dias com a data de cada um; Enter num dia mostra as leituras, Enter numa leitura abre o capítulo. Ler um capítulo marca ele como lido automaticamente, e o dia fica concluído quando todos os capítulos dele foram lidos. Na primeira vez, o programa pergunta em qual dia começar; para mudar de dia depois, use o botão ou o menu "Ir para o dia do plano". O plano é o "Plano de Leitura da Bíblia em 1 Ano", de Mateus Eleutério.
 - **Versículo ao iniciar:** leitura automática de um favorito aleatório ao iniciar o NVDA (configurável em Exibição).
 - **Tema escuro/claro:** alternância visual pelo menu Exibição.
 - **Número dos versículos:** mostre ou esconda o número na frente de cada versículo, pelo menu Exibição.
@@ -103,6 +104,7 @@ Ao retornar ao índice de livros, um bip curto avisa que o próximo Escape fecha
 | `Ctrl+Shift+F` | Abrir lista de favoritos |
 | `Ctrl+M` | Marcar/desmarcar capítulo como lido |
 | `Ctrl+Shift+M` | Listar capítulos lidos |
+| `Ctrl+Shift+P` | Plano de leitura da Bíblia em 1 ano |
 | `Ctrl+T` | Alternar para a próxima versão (cíclico) |
 | `Ctrl+G` | Gerenciar Bíblias |
 | `Ctrl+B` | Backup e restauração |
