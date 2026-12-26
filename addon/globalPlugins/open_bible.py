@@ -1169,9 +1169,9 @@ class BibliaFrame(wx.Frame):
 		self.btnLimparBusca = wx.Button(mainPanel, label="Limpar Busca")
 		self.btnIrParaDiaPlano = wx.Button(mainPanel, label="Ir para o dia do plano")
 		# Situação do plano ("Em dia" / "N dias perdidos"): é um BOTÃO
-		# de verdade, não um campo de texto — o leitor vai dar outra
-		# função a ele depois. Por enquanto, apertar ele só anuncia a
-		# situação. Só aparece na tela de um dia do plano.
+		# de verdade, não um campo de texto — apertar ele abre os
+		# detalhes da situação do plano. Só aparece na tela de um
+		# dia do plano.
 		self.btnStatusPlano = wx.Button(mainPanel, label="Em dia")
 		self.btnContinuarPlano = wx.Button(mainPanel, label="Continuar")
 		# Escolha do dia do plano: um popup (Choice) com os 365 dias,
@@ -1270,7 +1270,7 @@ class BibliaFrame(wx.Frame):
 		self.btnPagProxima.Bind(wx.EVT_BUTTON, lambda e: self.paginaProxima() if self.nivel == "busca" else self.paginaFavoritosProxima())
 		self.btnLimparBusca.Bind(wx.EVT_BUTTON, lambda e: self.limparBusca())
 		self.btnIrParaDiaPlano.Bind(wx.EVT_BUTTON, lambda e: self.irParaDiaPlano())
-		self.btnStatusPlano.Bind(wx.EVT_BUTTON, lambda e: self.anunciar(self.planManager.status_em_dia()))
+		self.btnStatusPlano.Bind(wx.EVT_BUTTON, lambda e: self._mostrarDetalhesStatusPlano())
 		self.btnContinuarPlano.Bind(wx.EVT_BUTTON, lambda e: self.continuarPlanoDia())
 
 		self.Bind(wx.EVT_MENU, lambda e: self.buscar(), miBuscar)
@@ -4123,6 +4123,53 @@ class BibliaFrame(wx.Frame):
 		self._leituraTotalVersos = 0
 		if anunciar:
 			self.anunciar(f"Dia {dia} de 365, {self.planManager.data_do_dia_texto(dia)}. {status}.{' Concluído.' if concluido else ''}")
+
+	def _mostrarDetalhesStatusPlano(self):
+		"""Detalhes da situação do plano (botão "Em dia" / "N dias
+		perdidos"): nome do plano, dia atual com a porcentagem,
+		data de início (a data do dia 1) e data do término (a data
+		do dia 365), e o botão "Restaurar plano para os padrões".
+		Restaurar pede confirmação primeiro ("Tem certeza? ...")
+		e só apaga o progresso do plano em plano_progresso.json —
+		capitulos_lidos.json não é tocado. Depois de restaurar,
+		volta para a tela de boas-vindas."""
+		pm = self.planManager
+		dia = pm.get_dia_atual()
+		porcentagem = int(dia * 100 / 365)
+		inicio = pm.data_do_dia_texto_com_ano(1)
+		termino = pm.data_do_dia_texto_com_ano(365)
+		dlg = wx.Dialog(self, title="Situação do plano de leitura")
+		texto = wx.StaticText(dlg, label=f"Plano de Leitura da Bíblia em 1 Ano\n\nDia {dia} de 365 ({porcentagem}%)\n\nData de início: {inicio}\nData do término: {termino}")
+		btnRestaurar = wx.Button(dlg, label="Restaurar plano para os padrões")
+		btnFechar = wx.Button(dlg, label="Fechar")
+		btnFechar.Bind(wx.EVT_BUTTON, lambda e: dlg.EndModal(wx.ID_OK))
+
+		def _aoRestaurar(event):
+			confirmar = wx.MessageBox("Tem certeza? Isso apaga todo o progresso do plano e volta para o dia 1.", "Restaurar plano", wx.YES_NO | wx.ICON_WARNING)
+			if confirmar != wx.YES:
+				return
+			pm.restaurar_plano()
+			dlg.EndModal(wx.ID_OK)
+
+		btnRestaurar.Bind(wx.EVT_BUTTON, _aoRestaurar)
+		sizer = wx.BoxSizer(wx.VERTICAL)
+		sizer.Add(texto, 0, wx.ALL, 12)
+		sizerBotoes = wx.BoxSizer(wx.HORIZONTAL)
+		sizerBotoes.Add(btnRestaurar, 0, wx.ALL, 6)
+		sizerBotoes.Add(btnFechar, 0, wx.ALL, 6)
+		sizer.Add(sizerBotoes, 0, wx.ALL | wx.ALIGN_CENTER, 6)
+		dlg.SetSizer(sizer)
+		sizer.Fit(dlg)
+		self._bind_global_shortcuts_to_dialog(dlg)
+		dlg.ShowModal()
+		dlg.Destroy()
+		if not pm.foi_iniciado():
+			# Restaurou: volta para a tela de boas-vindas. Se o
+			# leitor fechar a tela de boas-vindas sem iniciar, a
+			# tela do plano mostra o dia 1 de novo.
+			self.abrirPlano()
+			if not pm.foi_iniciado():
+				self._mostrarDetalheDiaPlano(1, anunciar=False)
 
 	def mostrarPlano(self, dia=None):
 		"""Tela única do plano: em cima, um popup com os 365 dias
