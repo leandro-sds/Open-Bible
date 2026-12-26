@@ -5635,17 +5635,21 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		self._iniciarTimerLembretePlano()
 
 	def _iniciarTimerLembretePlano(self):
-		"""Verifica os lembretes do plano uma vez por minuto: um
+		"""Verifica os lembretes do plano a cada 10 segundos: um
 		wx.Timer leve, preso à janela principal do NVDA, parado
 		quando o complemento termina. Na carga, verifica também se
 		algum horário de hoje já passou (o computador pode ter
-		ligado depois da hora, ou o NVDA ter aberto depois dela)."""
+		ligado depois da hora, ou o NVDA ter aberto depois dela).
+		O intervalo é de 10 segundos (e não de 1 minuto) para o
+		aviso chegar no máximo uns 10 segundos depois da hora
+		marcada — a verificação em si só compara duas strings de
+		hora e o estado do dia, então continua leve."""
 		try:
 			if not (gui and hasattr(gui, "mainFrame") and gui.mainFrame):
 				return
 			self._lembreteTimer = wx.Timer(gui.mainFrame)
 			gui.mainFrame.Bind(wx.EVT_TIMER, self._onLembreteTick, self._lembreteTimer)
-			self._lembreteTimer.Start(60000)
+			self._lembreteTimer.Start(10000)
 			wx.CallLater(10000, self._verificarLembretePlano)
 		except Exception:
 			self._lembreteTimer = None
