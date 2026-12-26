@@ -463,6 +463,46 @@ def _lembretes_devidos(lembrete1, ativo1, lembrete2, ativo2, agora_hhmm, hoje_is
 	return devidos
 
 
+def _hhmm_para_minutos(horario):
+	"""\"HH:MM\" -> minutos desde a meia-noite; None quando inválido."""
+	try:
+		hora, minuto = str(horario).split(":")
+		hora = int(hora)
+		minuto = int(minuto)
+	except Exception:
+		return None
+	if not (0 <= hora <= 23 and 0 <= minuto <= 59):
+		return None
+	return hora * 60 + minuto
+
+
+def _repeticao_devida(repetir_30, repetir_60, agora_hhmm, hoje_iso, ultimo_aviso, algum_horario_passou, dia_concluido):
+	"""Decide se o aviso do plano deve repetir agora (função pura,
+	para poder testar sem o NVDA). Devolve o intervalo em minutos
+	(30 ou 60) ou 0 quando não deve repetir. Repete só quando: o
+	dia atual não está concluído, algum horário de lembrete já
+	passou hoje e já houve um aviso hoje (na hora marcada ou na
+	carga do NVDA) há pelo menos um intervalo. A primeira
+	repetição vem um intervalo depois do último aviso do dia —
+	assim o leitor é avisado de novo mesmo sem reiniciar o NVDA.
+	Se as duas repetições estiverem marcadas, vale a de 30."""
+	if dia_concluido or not algum_horario_passou:
+		return 0
+	intervalo = 30 if repetir_30 else (60 if repetir_60 else 0)
+	if not intervalo:
+		return 0
+	ultimo = ultimo_aviso if isinstance(ultimo_aviso, dict) else {}
+	if ultimo.get("data") != hoje_iso:
+		return 0
+	agora = _hhmm_para_minutos(agora_hhmm)
+	ultimo_min = _hhmm_para_minutos(ultimo.get("hora", ""))
+	if agora is None or ultimo_min is None:
+		return 0
+	if agora - ultimo_min >= intervalo:
+		return intervalo
+	return 0
+
+
 class PlanManager:
 	"""Plano de leitura da Bíblia em 1 ano (365 dias).
 
@@ -608,6 +648,38 @@ class PlanManager:
 			horarios.append(horario)
 		notif["horarios"] = horarios
 		self._progresso["lembrete_notificado"] = notif
+		self._salvar_progresso()
+
+	def get_repeticao(self):
+		"""Repetição do aviso: (repetir a cada 30 min, repetir a
+		cada 60 min). Só uma das duas fica marcada."""
+		return (bool(self._progresso.get("repetir_30", False)),
+			bool(self._progresso.get("repetir_60", False)))
+
+	def set_repeticao(self, repetir_30, repetir_60):
+		"""Guarda a repetição do aviso em plano_progresso.json
+		(chaves repetir_30, repetir_60). Só uma pode estar
+		marcada: se as duas vierem marcadas, vale a de 30."""
+		r30 = bool(repetir_30)
+		r60 = bool(repetir_60) and not r30
+		self._progresso["repetir_30"] = r30
+		self._progresso["repetir_60"] = r60
+		self._salvar_progresso()
+
+	def ultimo_aviso_lembrete(self):
+		"""Último aviso do lembrete: {"data": "2026-12-26",
+		"hora": "08:00"} — de hoje, para a repetição saber
+		quando avisar de novo."""
+		ultimo = self._progresso.get("lembrete_ultimo_aviso")
+		if isinstance(ultimo, dict):
+			return ultimo
+		return {"data": "", "hora": ""}
+
+	def registrar_ultimo_aviso_lembrete(self, hora_hhmm):
+		"""Guarda a hora do último aviso do lembrete de hoje,
+		para a repetição avisar de novo um intervalo depois."""
+		hoje = datetime.date.today().isoformat()
+		self._progresso["lembrete_ultimo_aviso"] = {"data": hoje, "hora": hora_hhmm}
 		self._salvar_progresso()
 
 	def total_dias(self):
@@ -776,10 +848,12 @@ class PlanManager:
 		except Exception:
 			pass
 		# Os lembretes não são apagados: restaurar só zera o
-		# progresso. O registro de "já avisado hoje" é apagado
-		# junto, porque o dia 1 volta a estar pendente.
+		# progresso. O registro de "já avisado hoje" e o do último
+		# aviso são apagados junto, porque o dia 1 volta a estar
+		# pendente. A repetição (30/60 minutos) também é mantida.
 		lembretes = {chave: self._progresso.get(chave) for chave in
-			("lembrete1", "lembrete1_ativo", "lembrete2", "lembrete2_ativo")
+			("lembrete1", "lembrete1_ativo", "lembrete2", "lembrete2_ativo",
+			 "repetir_30", "repetir_60")
 			if chave in self._progresso}
 		self._progresso = {"dia_atual": 1, "iniciado": False}
 		self._progresso.update(lembretes)
@@ -4387,8 +4461,8 @@ class BibliaFrame(wx.Frame):
 		sizer = wx.BoxSizer(wx.VERTICAL)
 		sizer.Add(texto, 0, wx.ALL, 12)
 		sizerBotoes = wx.BoxSizer(wx.HORIZONTAL)
-		sizerBotoes.Add(btnRestaurar, 0, wx.ALL, 6)
 		sizerBotoes.Add(btnLembrete, 0, wx.ALL, 6)
+		sizerBotoes.Add(btnRestaurar, 0, wx.ALL, 6)
 		sizerBotoes.Add(btnFechar, 0, wx.ALL, 6)
 		sizer.Add(sizerBotoes, 0, wx.ALL | wx.ALIGN_CENTER, 6)
 		dlg.SetSizer(sizer)
@@ -4409,10 +4483,15 @@ class BibliaFrame(wx.Frame):
 		própria caixa para ligar/desligar e a sua hora e minuto em
 		caixas de rolagem (setas para cima/baixo, sem precisar
 		digitar). Um lembrete só avisa quando a caixa dele está
-		marcada; caixa desmarcada desliga aquele lembrete. Devolve
-		True se salvou."""
+		marcada; caixa desmarcada desliga aquele lembrete. Abaixo,
+		dois lembretes de repetição: "Repetir a cada 30 minutos"
+		e "Repetir a cada 60 minutos" — só uma das duas fica
+		marcada (marcar uma desmarca a outra); enquanto o dia não
+		estiver concluído, o aviso volta a cada 30 ou 60 minutos
+		depois do último aviso do dia. Devolve True se salvou."""
 		pm = self.planManager
 		hora1, ativo1, hora2, ativo2 = pm.get_lembretes()
+		rep30, rep60 = pm.get_repeticao()
 
 		def _partes(horario, padrao_hora, padrao_minuto):
 			"""Devolve (hora, minuto) de um horário "HH:MM" salvo;
@@ -4426,7 +4505,7 @@ class BibliaFrame(wx.Frame):
 		h1, m1 = _partes(hora1, 8, 0)
 		h2, m2 = _partes(hora2, 20, 0)
 		dlg = wx.Dialog(self, title="Lembrete do plano de leitura")
-		texto = wx.StaticText(dlg, label="O Open Bible avisa na hora da leitura do dia, com uma notificação do Windows e um anúncio do NVDA.\n\nMarque a caixa do lembrete e escolha a hora e o minuto com as setas (sem precisar digitar). PageUp e PageDown avançam de 10 em 10, Home vai ao início e End vai ao fim. Deixe a caixa desmarcada para desligar aquele lembrete.\n\nSe o computador estiver desligado ou o NVDA fechado na hora, o aviso não aparece.")
+		texto = wx.StaticText(dlg, label="O Open Bible avisa na hora da leitura do dia, com uma notificação do Windows e um anúncio do NVDA.\n\nMarque a caixa do lembrete e escolha a hora e o minuto com as setas (sem precisar digitar). PageUp e PageDown avançam de 10 em 10, Home vai ao início e End vai ao fim. Deixe a caixa desmarcada para desligar aquele lembrete.\n\nSe marcar \"Repetir a cada 30 minutos\" ou \"Repetir a cada 60 minutos\" (só uma das duas fica marcada), o aviso volta a cada 30 ou 60 minutos enquanto o dia não estiver concluído — para o caso de perder o primeiro aviso.\n\nSe o computador estiver desligado ou o NVDA fechado na hora, o aviso não aparece.")
 		chk1 = wx.CheckBox(dlg, label="Lembrete 1")
 		chk1.SetValue(ativo1)
 		rotHora1 = wx.StaticText(dlg, label="Hora:")
@@ -4447,6 +4526,23 @@ class BibliaFrame(wx.Frame):
 		spinMin2 = wx.SpinCtrl(dlg, min=0, max=59, initial=m2)
 		acessivelMin2 = _definir_nome_acessivel(spinMin2, "Minuto do lembrete 2")
 		_ligar_saltos_caixa_rolagem(spinMin2, 0, 59)
+		chkRep30 = wx.CheckBox(dlg, label="Repetir a cada 30 minutos")
+		chkRep30.SetValue(rep30)
+		chkRep60 = wx.CheckBox(dlg, label="Repetir a cada 60 minutos")
+		chkRep60.SetValue(rep60)
+
+		def _aoRep30(event):
+			# Só uma repetição fica marcada: marcar a de 30
+			# desmarca a de 60.
+			if chkRep30.GetValue():
+				chkRep60.SetValue(False)
+
+		def _aoRep60(event):
+			if chkRep60.GetValue():
+				chkRep30.SetValue(False)
+
+		chkRep30.Bind(wx.EVT_CHECKBOX, _aoRep30)
+		chkRep60.Bind(wx.EVT_CHECKBOX, _aoRep60)
 		btnSalvar = wx.Button(dlg, label="Salvar")
 		btnCancelar = wx.Button(dlg, label="Cancelar")
 		btnCancelar.Bind(wx.EVT_BUTTON, lambda e: dlg.EndModal(wx.ID_CANCEL))
@@ -4458,6 +4554,7 @@ class BibliaFrame(wx.Frame):
 			a2 = chk2.GetValue()
 			try:
 				pm.set_lembretes(t1, a1, t2, a2)
+				pm.set_repeticao(chkRep30.GetValue(), chkRep60.GetValue())
 			except ValueError:
 				wx.MessageBox("Horário inválido. Use a hora de 0 a 23 e o minuto de 0 a 59.", "Lembrete", wx.OK | wx.ICON_ERROR)
 				self.anunciar("Horário inválido.")
@@ -4481,6 +4578,8 @@ class BibliaFrame(wx.Frame):
 		linha2.Add(rotMin2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
 		linha2.Add(spinMin2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
 		sizer.Add(linha2, 0, wx.ALL, 6)
+		sizer.Add(chkRep30, 0, wx.ALL, 6)
+		sizer.Add(chkRep60, 0, wx.ALL, 6)
 		sizerBotoes = wx.BoxSizer(wx.HORIZONTAL)
 		sizerBotoes.Add(btnSalvar, 0, wx.ALL, 6)
 		sizerBotoes.Add(btnCancelar, 0, wx.ALL, 6)
@@ -5678,7 +5777,11 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		de abrir o NVDA), o registro de já avisado hoje é
 		ignorado: avisa na abertura mesmo que o horário já tenha
 		tocado hoje. O aviso da carga também é registrado, então
-		o timer não repete ele depois."""
+		o timer não repete ele depois. Depois do aviso inicial,
+		se a repetição (30 ou 60 minutos) estiver marcada e o dia
+		ainda não estiver concluído, o aviso volta a cada 30 ou
+		60 minutos, um intervalo depois do último aviso do dia —
+		para o leitor ser lembrado mesmo sem reiniciar o NVDA."""
 		try:
 			pm = PlanManager(ReadChaptersManager())
 		except Exception:
@@ -5690,12 +5793,29 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			agora = datetime.datetime.now().strftime("%H:%M")
 			hoje = datetime.date.today().isoformat()
 			hora1, ativo1, hora2, ativo2 = pm.get_lembretes()
+			concluido = pm.dia_concluido(dia)
 			devidos = _lembretes_devidos(hora1, ativo1, hora2, ativo2, agora, hoje,
-				pm.lembrete_notificado_hoje(), pm.dia_concluido(dia), ignorar_notificado=na_carga)
+				pm.lembrete_notificado_hoje(), concluido, ignorar_notificado=na_carga)
+			avisou = False
 			for horario in devidos:
 				self._notificarLembretePlano(dia)
 				pm.registrar_lembrete_notificado(horario)
-			if devidos and self._frame is not None:
+				pm.registrar_ultimo_aviso_lembrete(agora)
+				avisou = True
+			if not avisou:
+				# Repetição: algum horário já passou hoje e o dia
+				# ainda não está concluído — avisa de novo um
+				# intervalo (30 ou 60 minutos) depois do último
+				# aviso do dia, e para quando o dia for concluído.
+				rep30, rep60 = pm.get_repeticao()
+				algum_passou = any(a and h and h <= agora for h, a in ((hora1, ativo1), (hora2, ativo2)))
+				intervalo = _repeticao_devida(rep30, rep60, agora, hoje,
+					pm.ultimo_aviso_lembrete(), algum_passou, concluido)
+				if intervalo:
+					self._notificarLembretePlano(dia)
+					pm.registrar_ultimo_aviso_lembrete(agora)
+					avisou = True
+			if avisou and self._frame is not None:
 				# A tela do plano, se estiver aberta, guardava o
 				# progresso antigo em memória: atualiza ela para
 				# não apagar o registro de "já avisado hoje".
