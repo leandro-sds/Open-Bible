@@ -4453,9 +4453,11 @@ class BibliaFrame(wx.Frame):
 		de restaurar, volta para a tela de boas-vindas. As
 		informações ficam em texto fixo, e o NVDA lê o conteúdo
 		do diálogo diretamente ao abrir; o Tab chega aos botões.
-		O foco inicial é o botão "Lembrete", e o botão padrão
-		(Enter) é o "Fechar" — o "Restaurar" nunca é o foco
-		inicial nem o padrão."""
+		Abaixo das informações, uma linha de aviso junto ao botão
+		Restaurar: só restaurar se tiver certeza. O foco inicial
+		é o botão "Lembrete", e o botão padrão (Enter) é o
+		"Fechar" — o "Restaurar" nunca é o foco inicial nem o
+		padrão."""
 		pm = self.planManager
 		dia = pm.get_dia_atual()
 		porcentagem = int(dia * 100 / 365)
@@ -4489,8 +4491,13 @@ class BibliaFrame(wx.Frame):
 			dlg.EndModal(wx.ID_OK)
 
 		btnRestaurar.Bind(wx.EVT_BUTTON, _aoRestaurar)
+		# Aviso curto junto ao botão perigoso: o NVDA lê o texto
+		# fixo do diálogo ao abrir, então o aviso é lido junto
+		# com as informações.
+		aviso = wx.StaticText(dlg, label="Atenção: restaurar apaga todo o progresso do plano. Só faça se tiver certeza.")
 		sizer = wx.BoxSizer(wx.VERTICAL)
 		sizer.Add(texto, 0, wx.ALL, 12)
+		sizer.Add(aviso, 0, wx.ALL, 12)
 		sizerBotoes = wx.BoxSizer(wx.HORIZONTAL)
 		sizerBotoes.Add(btnLembrete, 0, wx.ALL, 6)
 		sizerBotoes.Add(btnRestaurar, 0, wx.ALL, 6)
