@@ -1,4 +1,5 @@
 import wx
+import wx.adv
 import ctypes
 import globalPluginHandler
 import addonHandler
@@ -307,6 +308,20 @@ class ReadChaptersManager:
 		self._lidos_set.discard((livro, capitulo))
 		self._save()
 
+	def remove_many(self, pares):
+		"""Remove vários capítulos de uma vez, com um só
+		salvamento — usado só pela restauração do plano, para
+		desmarcar os capítulos do plano em capitulos_lidos.json."""
+		pares = set(pares)
+		if not pares:
+			return
+		self.lidos = [
+			item for item in self.lidos
+			if (item["livro"], item["capitulo"]) not in pares
+		]
+		self._lidos_set -= pares
+		self._save()
+
 	def all(self):
 		return list(self.lidos)
 
@@ -315,6 +330,545 @@ class ReadChaptersManager:
 			salvar_json_seguro(self.path, self.lidos)
 		except Exception:
 			pass
+
+_MESES_PT = ("janeiro", "fevereiro", "março", "abril", "maio", "junho",
+	"julho", "agosto", "setembro", "outubro", "novembro", "dezembro")
+
+
+def _validar_horario_lembrete(texto):
+	"""Valida um horário de lembrete no formato HH:MM (00:00–23:59).
+	Devolve o horário normalizado ("08:00") ou "" quando vazio
+	(lembrete desligado). Devolve None quando o texto é inválido.
+	A hora com um dígito ("8:00") é aceita e normalizada para dois."""
+	if texto is None:
+		return ""
+	texto = str(texto).strip()
+	if not texto:
+		return ""
+	m = re.match(r"^(\d{1,2}):(\d{2})$", texto)
+	if not m:
+		return None
+	try:
+		hora = int(m.group(1))
+		minuto = int(m.group(2))
+	except Exception:
+		return None
+	if not (0 <= hora <= 23 and 0 <= minuto <= 59):
+		return None
+	return f"{hora:02d}:{minuto:02d}"
+
+
+class _NomeAcessivelControle(wx.Accessible):
+	"""Nome acessível fixo para um controle.
+
+	O NVDA lê o nome do controle interno da caixa de rolagem, e o
+	SetName sozinho não chegou lá: a caixa da hora era anunciada sem
+	rótulo e a do minuto com o rótulo errado ("hora"). Por isso o
+	nome é definido também por aqui, além do rótulo escrito antes
+	do controle."""
+	def __init__(self, nome):
+		wx.Accessible.__init__(self)
+		self._nome = nome
+
+	def GetName(self, childId):
+		if childId == 0:
+			return (wx.ACC_OK, self._nome)
+		return (wx.ACC_NOT_IMPLEMENTED, "")
+
+
+def _definir_nome_acessivel(controle, nome):
+	"""Define o nome que o NVDA anuncia para um controle: no próprio
+	controle (SetName), num objeto acessível próprio e, quando a
+	caixa de rolagem tem um campo de edição interno, nele também.
+	Devolve o objeto acessível (guarde a referência enquanto o
+	diálogo estiver aberto). Se algo falhar, não faz nada — o
+	diálogo não pode quebrar por causa do nome."""
+	acessivel = None
+	try:
+		controle.SetName(nome)
+	except Exception:
+		pass
+	try:
+		acessivel = _NomeAcessivelControle(nome)
+		controle.SetAccessible(acessivel)
+	except Exception:
+		acessivel = None
+	try:
+		for filho in controle.GetChildren():
+			try:
+				if isinstance(filho, wx.TextCtrl):
+					filho.SetName(nome)
+			except Exception:
+				pass
+	except Exception:
+		pass
+	return acessivel
+
+
+def _ligar_saltos_caixa_rolagem(spin, minimo, maximo):
+	"""PageUp/PageDown saltam de 10 em 10 numa caixa de rolagem, sem
+	passar do limite; Home vai ao mínimo e End ao máximo. As setas
+	continuam mudando de 1 em 1, como antes. A tecla é ligada na
+	caixa e no campo de edição interno dela, quando houver."""
+	def _aoTecla(event):
+		tecla = event.GetKeyCode()
+		valor = spin.GetValue()
+		if tecla == wx.WXK_PAGEUP:
+			spin.SetValue(min(maximo, valor + 10))
+		elif tecla == wx.WXK_PAGEDOWN:
+			spin.SetValue(max(minimo, valor - 10))
+		elif tecla == wx.WXK_HOME:
+			spin.SetValue(minimo)
+		elif tecla == wx.WXK_END:
+			spin.SetValue(maximo)
+		else:
+			event.Skip()
+
+	spin.Bind(wx.EVT_KEY_DOWN, _aoTecla)
+	try:
+		for filho in spin.GetChildren():
+			try:
+				filho.Bind(wx.EVT_KEY_DOWN, _aoTecla)
+			except Exception:
+				pass
+	except Exception:
+		pass
+
+
+def _lembretes_devidos(lembrete1, ativo1, lembrete2, ativo2, agora_hhmm, hoje_iso, notificado, dia_concluido, ignorar_notificado=False):
+	"""Decide quais lembretes disparam agora (função pura, sem wx nem
+	arquivos, para poder testar sem o NVDA). Um lembrete só dispara
+	quando: a caixa dele está marcada, tem um horário válido, o dia
+	atual do plano não está concluído, o horário de hoje já passou
+	(horário <= agora) e esse horário ainda não foi notificado hoje.
+	Com ignorar_notificado=True, o registro de já avisado hoje é
+	ignorado: usado só na verificação única da carga do NVDA, para
+	avisar na abertura mesmo que o horário já tenha tocado hoje.
+	Devolve a lista de horários que devem disparar, na ordem 1 e 2."""
+	if dia_concluido:
+		return []
+	notif = notificado if isinstance(notificado, dict) else {}
+	if ignorar_notificado:
+		ja = set()
+	elif notif.get("data") == hoje_iso:
+		ja = set(notif.get("horarios") or [])
+	else:
+		ja = set()
+	devidos = []
+	for horario, ativo in ((lembrete1, ativo1), (lembrete2, ativo2)):
+		if not ativo or not horario:
+			continue
+		if horario <= agora_hhmm and horario not in ja:
+			devidos.append(horario)
+	return devidos
+
+
+def _hhmm_para_minutos(horario):
+	"""\"HH:MM\" -> minutos desde a meia-noite; None quando inválido."""
+	try:
+		hora, minuto = str(horario).split(":")
+		hora = int(hora)
+		minuto = int(minuto)
+	except Exception:
+		return None
+	if not (0 <= hora <= 23 and 0 <= minuto <= 59):
+		return None
+	return hora * 60 + minuto
+
+
+def _repeticao_devida(repetir_30, repetir_60, agora_hhmm, hoje_iso, ultimo_aviso, algum_horario_passou, dia_concluido):
+	"""Decide se o aviso do plano deve repetir agora (função pura,
+	para poder testar sem o NVDA). Devolve o intervalo em minutos
+	(30 ou 60) ou 0 quando não deve repetir. Repete só quando: o
+	dia atual não está concluído, algum horário de lembrete já
+	passou hoje e já houve um aviso hoje (na hora marcada ou na
+	carga do NVDA) há pelo menos um intervalo. A primeira
+	repetição vem um intervalo depois do último aviso do dia —
+	assim o leitor é avisado de novo mesmo sem reiniciar o NVDA.
+	Se as duas repetições estiverem marcadas, vale a de 30."""
+	if dia_concluido or not algum_horario_passou:
+		return 0
+	intervalo = 30 if repetir_30 else (60 if repetir_60 else 0)
+	if not intervalo:
+		return 0
+	ultimo = ultimo_aviso if isinstance(ultimo_aviso, dict) else {}
+	if ultimo.get("data") != hoje_iso:
+		return 0
+	agora = _hhmm_para_minutos(agora_hhmm)
+	ultimo_min = _hhmm_para_minutos(ultimo.get("hora", ""))
+	if agora is None or ultimo_min is None:
+		return 0
+	if agora - ultimo_min >= intervalo:
+		return intervalo
+	return 0
+
+
+class PlanManager:
+	"""Plano de leitura da Bíblia em 1 ano (365 dias).
+
+	O plano em si (lista de referências) vem de plano_leitura.json, que
+	acompanha o complemento. O progresso (dia atual e se o plano já foi
+	iniciado) fica em plano_progresso.json, na pasta de dados do NVDA,
+	como os outros dados do usuário — e entra no backup junto com eles.
+
+	Um dia só está concluído quando TODOS os capítulos dele já foram
+	lidos (capitulos_lidos.json, via ReadChaptersManager). Não há botão
+	para marcar o dia à mão. Um capítulo do plano só conta como lido
+	quando o leitor termina ele — apertando "Próximo" para avançar
+	para o próximo capítulo do dia, ou confirmando no diálogo de
+	conclusão do dia. Só abrir o capítulo para olhar não marca nada."""
+	def __init__(self, readManager):
+		self.readManager = readManager
+		self.path = os.path.join(PLUGIN_BASE_DIR, "plano_leitura.json")
+		self.progressPath = os.path.join(NVDA_CONFIG_BASE, "plano_progresso.json")
+		self.dias = {}
+		self._capitulo_para_dia = {}
+		self._carregar_plano()
+		self._progresso = self._carregar_progresso()
+		# Migração: o dia em que o plano começou (dia_inicial) só
+		# passou a ser guardado depois. Quem já usava o plano antes
+		# disso começou no maior entre o dia guardado e o dia
+		# seguinte ao último dia concluído — assim um número
+		# guardado antigo (de quando só olhar outro dia mudava o
+		# dia atual) não vira centenas de dias perdidos sem
+		# sentido. A data de início (data_inicio) é guardada
+		# junto, no bloco abaixo.
+		if self._progresso.get("iniciado") and "dia_inicial" not in self._progresso:
+			try:
+				ultimo = 0
+				for n in range(365, 0, -1):
+					if self.dia_concluido(n):
+						ultimo = n
+						break
+				self._progresso["dia_inicial"] = min(max(self.get_dia_atual(), ultimo + 1), 365)
+			except Exception:
+				self._progresso["dia_inicial"] = self.get_dia_atual()
+			self._salvar_progresso()
+		# Migração da data de início: a data só passou a ser
+		# guardada depois. Quem já usava o plano antes disso
+		# começou no dia_inicial na data que ele tem no modelo
+		# antigo do calendário (1 de janeiro de 2026 + dia_inicial
+		# − 1) — assim as datas de quem já começou não mudam: o
+		# dia 1 continua sendo 1 de janeiro de 2026 e o dia 365,
+		# 31 de dezembro de 2026.
+		if self._progresso.get("iniciado") and "data_inicio" not in self._progresso:
+			try:
+				inicio = self.get_dia_inicial()
+				self._progresso["data_inicio"] = (datetime.date(2026, 1, 1) + datetime.timedelta(days=inicio - 1)).isoformat()
+			except Exception:
+				pass
+			self._salvar_progresso()
+
+	def _carregar_plano(self):
+		try:
+			with open(self.path, "r", encoding="utf-8") as f:
+				dados = json.load(f)
+			for d in dados.get("dias", []):
+				n = int(d["dia"])
+				leituras = [(l["livro"], int(l["capitulo"])) for l in d.get("leituras", [])]
+				self.dias[n] = leituras
+				for sigla, cap in leituras:
+					self._capitulo_para_dia[(sigla, cap)] = n
+		except Exception:
+			self.dias = {}
+			self._capitulo_para_dia = {}
+
+	def _carregar_progresso(self):
+		try:
+			if os.path.exists(self.progressPath):
+				with open(self.progressPath, "r", encoding="utf-8") as f:
+					dados = json.load(f)
+				if isinstance(dados, dict):
+					return dados
+		except Exception:
+			pass
+		return {"dia_atual": 1, "iniciado": False}
+
+	def _salvar_progresso(self):
+		try:
+			_ensure_addon_config_dir()
+			salvar_json_seguro(self.progressPath, self._progresso)
+		except Exception:
+			pass
+
+	def recarregar_progresso(self):
+		"""Relê plano_progresso.json do disco. O progresso em memória
+		pode ficar desatualizado quando outra parte do complemento
+		(o temporizador do lembrete) grava no arquivo — sem isso,
+		um salvamento depois apagaria o registro do lembrete já
+		avisado hoje e ele tocaria de novo."""
+		try:
+			dados = self._carregar_progresso()
+			if isinstance(dados, dict):
+				self._progresso = dados
+		except Exception:
+			pass
+
+	def get_lembretes(self):
+		"""Lembretes do plano: (horario1, ativo1, horario2, ativo2).
+		Horário vazio ou caixa desmarcada = lembrete desligado."""
+		l1 = _validar_horario_lembrete(self._progresso.get("lembrete1", "")) or ""
+		l2 = _validar_horario_lembrete(self._progresso.get("lembrete2", "")) or ""
+		return (l1, bool(self._progresso.get("lembrete1_ativo", False)),
+			l2, bool(self._progresso.get("lembrete2_ativo", False)))
+
+	def set_lembretes(self, horario1, ativo1, horario2, ativo2):
+		"""Guarda os horários e as caixas dos lembretes em
+		plano_progresso.json (chaves lembrete1, lembrete1_ativo,
+		lembrete2, lembrete2_ativo). Horário inválido levanta
+		ValueError — o diálogo valida antes e mostra o erro."""
+		h1 = _validar_horario_lembrete(horario1)
+		h2 = _validar_horario_lembrete(horario2)
+		if h1 is None or h2 is None:
+			raise ValueError("Horário inválido. Use o formato HH:MM, por exemplo 08:00.")
+		self._progresso["lembrete1"] = h1
+		self._progresso["lembrete1_ativo"] = bool(ativo1)
+		self._progresso["lembrete2"] = h2
+		self._progresso["lembrete2_ativo"] = bool(ativo2)
+		self._salvar_progresso()
+
+	def lembrete_notificado_hoje(self):
+		"""Registro de quais horários já foram notificados hoje:
+		{"data": "2026-12-26", "horarios": ["08:00"]}."""
+		notif = self._progresso.get("lembrete_notificado")
+		if isinstance(notif, dict):
+			return notif
+		return {"data": "", "horarios": []}
+
+	def registrar_lembrete_notificado(self, horario):
+		"""Marca um horário como já notificado hoje, para não
+		repetir no mesmo dia. Se o registro é de outro dia,
+		começa de novo."""
+		hoje = datetime.date.today().isoformat()
+		notif = self.lembrete_notificado_hoje()
+		if notif.get("data") != hoje:
+			notif = {"data": hoje, "horarios": []}
+		horarios = list(notif.get("horarios") or [])
+		if horario not in horarios:
+			horarios.append(horario)
+		notif["horarios"] = horarios
+		self._progresso["lembrete_notificado"] = notif
+		self._salvar_progresso()
+
+	def get_repeticao(self):
+		"""Repetição do aviso: (repetir a cada 30 min, repetir a
+		cada 60 min). Só uma das duas fica marcada."""
+		return (bool(self._progresso.get("repetir_30", False)),
+			bool(self._progresso.get("repetir_60", False)))
+
+	def set_repeticao(self, repetir_30, repetir_60):
+		"""Guarda a repetição do aviso em plano_progresso.json
+		(chaves repetir_30, repetir_60). Só uma pode estar
+		marcada: se as duas vierem marcadas, vale a de 30."""
+		r30 = bool(repetir_30)
+		r60 = bool(repetir_60) and not r30
+		self._progresso["repetir_30"] = r30
+		self._progresso["repetir_60"] = r60
+		self._salvar_progresso()
+
+	def ultimo_aviso_lembrete(self):
+		"""Último aviso do lembrete: {"data": "2026-12-26",
+		"hora": "08:00"} — de hoje, para a repetição saber
+		quando avisar de novo."""
+		ultimo = self._progresso.get("lembrete_ultimo_aviso")
+		if isinstance(ultimo, dict):
+			return ultimo
+		return {"data": "", "hora": ""}
+
+	def registrar_ultimo_aviso_lembrete(self, hora_hhmm):
+		"""Guarda a hora do último aviso do lembrete de hoje,
+		para a repetição avisar de novo um intervalo depois."""
+		hoje = datetime.date.today().isoformat()
+		self._progresso["lembrete_ultimo_aviso"] = {"data": hoje, "hora": hora_hhmm}
+		self._salvar_progresso()
+
+	def total_dias(self):
+		return len(self.dias)
+
+	def dia(self, n):
+		return list(self.dias.get(n, []))
+
+	def dia_do_capitulo(self, livro, capitulo):
+		return self._capitulo_para_dia.get((livro, capitulo))
+
+	def dia_concluido(self, n):
+		leituras = self.dias.get(n, [])
+		if not leituras:
+			return False
+		return all(self.readManager.is_read(livro, cap) for livro, cap in leituras)
+
+	def foi_iniciado(self):
+		return bool(self._progresso.get("iniciado"))
+
+	def get_dia_atual(self):
+		try:
+			n = int(self._progresso.get("dia_atual", 1))
+		except Exception:
+			n = 1
+		if self.dias:
+			return min(max(n, 1), 365)
+		return 1
+
+	def dia_efetivo_atual(self):
+		"""Dia que o leitor deve ler agora: o dia atual, se ainda
+		não foi concluído; se o dia atual já foi concluído, o
+		próximo dia pendente depois dele. None quando todos os
+		365 dias já foram concluídos."""
+		atual = self.get_dia_atual()
+		if not self.dia_concluido(atual):
+			return atual
+		return self.proximo_pendente(atual)
+
+	def get_dia_inicial(self):
+		"""Dia em que o plano começou no complemento (1 a 365)."""
+		try:
+			n = int(self._progresso.get("dia_inicial", 0))
+		except Exception:
+			n = 0
+		if 1 <= n <= 365:
+			return n
+		return self.get_dia_atual()
+
+	def get_data_inicio(self):
+		"""Data em que o plano começou (a data do dia_inicial):
+		um datetime.date. Sem data guardada, usa a data do
+		dia_inicial no modelo antigo do calendário (1 de janeiro
+		de 2026 + dia_inicial − 1)."""
+		try:
+			texto = str(self._progresso.get("data_inicio", "")).strip()
+			if texto:
+				return datetime.date.fromisoformat(texto)
+		except Exception:
+			pass
+		try:
+			return datetime.date(2026, 1, 1) + datetime.timedelta(days=self.get_dia_inicial() - 1)
+		except Exception:
+			return datetime.date(2026, 1, 1)
+
+	def data_do_dia(self, dia):
+		"""Data do calendário de um dia do plano: data_inicio +
+		(dia − dia_inicial) dias."""
+		try:
+			return self.get_data_inicio() + datetime.timedelta(days=int(dia) - self.get_dia_inicial())
+		except Exception:
+			return datetime.date(2026, 1, 1) + datetime.timedelta(days=int(dia) - 1)
+
+	def data_do_dia_texto(self, dia):
+		"""Data do dia sem o ano: "26 de dezembro"."""
+		data = self.data_do_dia(dia)
+		return f"{data.day} de {_MESES_PT[data.month - 1]}"
+
+	def data_do_dia_texto_com_ano(self, dia):
+		"""Data do dia com o ano: "26 de dezembro de 2026"."""
+		data = self.data_do_dia(dia)
+		return f"{data.day} de {_MESES_PT[data.month - 1]} de {data.year}"
+
+	def set_dia_atual(self, n, iniciado=True):
+		n = min(max(int(n), 1), 365)
+		# Na primeira vez que o plano é iniciado, guarda o dia em
+		# que ele começou e a data de hoje: a data de cada dia do
+		# plano é calculada a partir daí (data_inicio + dia −
+		# dia_inicial).
+		if iniciado and not self._progresso.get("iniciado") and "dia_inicial" not in self._progresso:
+			self._progresso["dia_inicial"] = n
+			self._progresso["data_inicio"] = datetime.date.today().isoformat()
+		self._progresso["dia_atual"] = n
+		if iniciado:
+			self._progresso["iniciado"] = True
+		self._salvar_progresso()
+
+	def proximo_pendente(self, apos=None):
+		"""Próximo dia pendente depois de `apos` (ou do dia atual). Se
+		não houver nenhum depois, volta para o primeiro pendente do
+		começo — assim quem está no dia 360 e o conclui vai para o 361,
+		e não volta para o dia 1."""
+		inicio = (apos if apos is not None else self.get_dia_atual()) + 1
+		for n in list(range(inicio, 366)) + list(range(1, inicio)):
+			if n in self.dias and not self.dia_concluido(n):
+				return n
+		return None
+
+	def avancar_dia_atual(self):
+		"""Depois de concluir o dia atual, avança para o próximo pendente."""
+		if self.dia_concluido(self.get_dia_atual()):
+			prox = self.proximo_pendente(self.get_dia_atual())
+			if prox is not None:
+				self.set_dia_atual(prox)
+
+	def dia_hoje_plano(self):
+		"""Número do dia do plano que cai hoje: dia_inicial +
+		(hoje − data_inicio) em dias. Antes da data de início,
+		vale o dia_inicial — ainda não há atraso para contar."""
+		try:
+			hoje = datetime.date.today()
+			delta = (hoje - self.get_data_inicio()).days
+			if delta <= 0:
+				return self.get_dia_inicial()
+			return self.get_dia_inicial() + delta
+		except Exception:
+			return self.get_dia_atual()
+
+	def dias_perdidos(self):
+		"""Dias perdidos: os dias ANTES do dia de hoje que não
+		estão concluídos no complemento — inclusive os dias
+		anteriores ao começo do plano nele, quando não foram
+		lidos aqui. Hoje nunca conta como perdido, porque ainda
+		dá para ler. Calculado na hora, toda vez que a tela do
+		dia é mostrada — nada fica guardado por causa dele."""
+		if not self.dias or not self.foi_iniciado():
+			return 0
+		hoje = self.dia_hoje_plano()
+		if hoje <= 1:
+			return 0
+		# Antes da data de início não há atraso nenhum para
+		# contar: o dia de hoje ainda é o dia_inicial.
+		try:
+			if datetime.date.today() < self.get_data_inicio():
+				return 0
+		except Exception:
+			pass
+		perdidos = 0
+		for n in range(1, min(hoje, 366)):
+			if n in self.dias and not self.dia_concluido(n):
+				perdidos += 1
+		return perdidos
+
+	def status_em_dia(self):
+		"""Situação do leitor no plano: "Em dia" ou "N dia(s)
+		perdido(s)". Antes de o plano ser iniciado, ou sem os
+		dados do plano carregados, não há atraso nenhum para
+		contar."""
+		perdidos = self.dias_perdidos()
+		if perdidos == 0:
+			return "Em dia"
+		return "1 dia perdido" if perdidos == 1 else f"{perdidos} dias perdidos"
+
+	def restaurar_plano(self):
+		"""Volta o plano para os padrões: dia atual 1, plano não
+		iniciado, dia inicial e data de início apagados — na
+		próxima vez a tela de boas-vindas aparece de novo. Também
+		desmarca os capítulos do plano em capitulos_lidos.json
+		(quem só abriu um capítulo para olhar, sem terminar, não
+		fica com ele marcado) — capítulos fora do plano, lidos na
+		leitura normal, são mantidos. Atenção: se o leitor leu de
+		verdade um capítulo do plano fora do plano, restaurar
+		também desmarca esse capítulo."""
+		try:
+			self.readManager.remove_many(list(self._capitulo_para_dia.keys()))
+		except Exception:
+			pass
+		# Os lembretes não são apagados: restaurar só zera o
+		# progresso. O registro de "já avisado hoje" e o do último
+		# aviso são apagados junto, porque o dia 1 volta a estar
+		# pendente. A repetição (30/60 minutos) também é mantida.
+		lembretes = {chave: self._progresso.get(chave) for chave in
+			("lembrete1", "lembrete1_ativo", "lembrete2", "lembrete2_ativo",
+			 "repetir_30", "repetir_60")
+			if chave in self._progresso}
+		self._progresso = {"dia_atual": 1, "iniciado": False}
+		self._progresso.update(lembretes)
+		self._salvar_progresso()
+
 
 def ocultar_pasta(caminho):
 	"""Marca uma pasta como Oculta pro Windows (atributo nativo do
@@ -756,6 +1310,7 @@ class BibliaFrame(wx.Frame):
 		self.configManager = configManager
 		self.favoritesManager = favoritesManager
 		self.readManager = ReadChaptersManager()
+		self.planManager = PlanManager(self.readManager)
 		self.versaoAtual = versaoAtual
 
 		self.nivel = "livros"
@@ -780,6 +1335,14 @@ class BibliaFrame(wx.Frame):
 		self.lidosLista = []
 		self.lidosPaginaAtual = 0
 		self.lidosItensPorPagina = 15
+
+		self.planoDiaAtual = None
+		self.planoLeituras = []
+		self._leituraDoPlano = False
+		try:
+			self._diasConcluidosAnunciados = {n for n in range(1, 366) if self.planManager.dia_concluido(n)}
+		except Exception:
+			self._diasConcluidosAnunciados = set()
 
 		self._ultimoLivroSelecionado = None
 		self._ultimoCapituloSelecionado = None
@@ -815,6 +1378,8 @@ class BibliaFrame(wx.Frame):
 		miAbrirFavoritos = menuArquivo.Append(wx.ID_ANY, "&Abrir favoritos\tCtrl+Shift+F", "Abrir favoritos (em qualquer janela)")
 		miMarcarLido = menuArquivo.Append(wx.ID_ANY, "Marcar/Desmarcar capítulo como lido\tCtrl+M", "Alternar status de leitura do capítulo atual")
 		miListarLidos = menuArquivo.Append(wx.ID_ANY, "Listar capítulos lidos\tCtrl+Shift+M", "Exibir histórico de capítulos lidos")
+		miPlano = menuArquivo.Append(wx.ID_ANY, "Plano de leitura\tCtrl+Shift+P", "Abrir o plano de leitura da Bíblia em 1 ano")
+		miIrParaDiaPlano = menuArquivo.Append(wx.ID_ANY, "Ir para o dia do plano...", "Escolher o dia do plano de leitura")
 		miDevocional = menuArquivo.Append(wx.ID_ANY, "&Devocional do dia\tCtrl+D",
 			"Mostra o devocional do dia da Rádio Maior Amor")
 		miGerenciarBiblias = menuArquivo.Append(wx.ID_ANY, "&Gerenciar Bíblias...\tCtrl+G", "Abrir o gerenciador de versões da Bíblia")
@@ -912,6 +1477,21 @@ class BibliaFrame(wx.Frame):
 		self.btnPagAnterior = wx.Button(mainPanel, label="Página Anterior")
 		self.btnPagProxima = wx.Button(mainPanel, label="Próxima Página")
 		self.btnLimparBusca = wx.Button(mainPanel, label="Limpar Busca")
+		self.btnIrParaDiaPlano = wx.Button(mainPanel, label="Ir para o dia do plano")
+		# Situação do plano ("Em dia" / "N dias perdidos"): é um BOTÃO
+		# de verdade, não um campo de texto — apertar ele abre os
+		# detalhes da situação do plano. Só aparece na tela de um
+		# dia do plano.
+		self.btnStatusPlano = wx.Button(mainPanel, label="Em dia")
+		self.btnContinuarPlano = wx.Button(mainPanel, label="Continuar")
+		# Escolha do dia do plano: um popup (Choice) com os 365 dias,
+		# em vez da lista com um dia embaixo do outro. Expande, navega
+		# com as setas até o dia certo e mostra o detalhe dele na
+		# mesma tela, sem Enter. Os itens são preenchidos quando o
+		# plano abre (_atualizarItensEscolhaDia).
+		self.escolhaDiaPlano = wx.Choice(mainPanel)
+		self.escolhaDiaPlano.SetMinSize(wx.Size(220, -1))
+		self.escolhaDiaPlano.Bind(wx.EVT_CHOICE, self._aoEscolherDiaPlano)
 
 		self._gruposBotoes = []  # (StaticBox, StaticBoxSizer, [botões]) — usado pra retemar e mostrar/esconder
 
@@ -935,6 +1515,12 @@ class BibliaFrame(wx.Frame):
 		_grupo("Livro", [self.btnLivroAnterior, self.btnProximoLivro])
 		_grupo("Busca", [self.btnBuscar, self.btnLimparBusca, self.btnPagAnterior, self.btnPagProxima])
 		_grupo("Favoritos", [self.btnFavoritos])
+		_grupo("Plano de leitura", [self.btnIrParaDiaPlano, self.btnStatusPlano, self.btnContinuarPlano])
+		# O popup fica no topo do grupo "Plano de leitura", por isso
+		# some junto com ele fora do plano (o _updateVisibleButtons
+		# esconde o grupo inteiro quando nenhum botão dele está
+		# visível).
+		self._gruposBotoes[-1][1].Insert(0, self.escolhaDiaPlano, 0, wx.EXPAND | wx.ALL, 4)
 
 		navSizer.Add(self.btnSizer, 0, wx.EXPAND | wx.ALL, 4)
 		mainSizer.Add(navSizer, 3, wx.EXPAND)
@@ -993,6 +1579,9 @@ class BibliaFrame(wx.Frame):
 		self.btnPagAnterior.Bind(wx.EVT_BUTTON, lambda e: self.paginaAnterior() if self.nivel == "busca" else self.paginaFavoritosAnterior())
 		self.btnPagProxima.Bind(wx.EVT_BUTTON, lambda e: self.paginaProxima() if self.nivel == "busca" else self.paginaFavoritosProxima())
 		self.btnLimparBusca.Bind(wx.EVT_BUTTON, lambda e: self.limparBusca())
+		self.btnIrParaDiaPlano.Bind(wx.EVT_BUTTON, lambda e: self.irParaDiaPlano())
+		self.btnStatusPlano.Bind(wx.EVT_BUTTON, lambda e: self._mostrarDetalhesStatusPlano())
+		self.btnContinuarPlano.Bind(wx.EVT_BUTTON, lambda e: self.continuarPlanoDia())
 
 		self.Bind(wx.EVT_MENU, lambda e: self.buscar(), miBuscar)
 		self.Bind(wx.EVT_MENU, lambda e: self.irParaReferencia(), miIrPara)
@@ -1004,6 +1593,8 @@ class BibliaFrame(wx.Frame):
 		self.Bind(wx.EVT_MENU, lambda e: self._navToFavoritos(), miAbrirFavoritos)
 		self.Bind(wx.EVT_MENU, lambda e: self.toggleMarcarCapituloLido(), miMarcarLido)
 		self.Bind(wx.EVT_MENU, lambda e: self._navToLidos(), miListarLidos)
+		self.Bind(wx.EVT_MENU, lambda e: self.abrirPlano(), miPlano)
+		self.Bind(wx.EVT_MENU, lambda e: self.irParaDiaPlano(), miIrParaDiaPlano)
 		self.Bind(wx.EVT_MENU, lambda e: self.voltar(), miVoltar)
 		self.Bind(wx.EVT_MENU, lambda e: self.capituloAnterior(), miAntCap)
 		self.Bind(wx.EVT_MENU, lambda e: self.proximoCapitulo(), miProxCap)
@@ -1036,6 +1627,7 @@ class BibliaFrame(wx.Frame):
 			(wx.ACCEL_CTRL | wx.ACCEL_SHIFT, ord('F'), miAbrirFavoritos.GetId()),
 			(wx.ACCEL_CTRL, ord('M'), miMarcarLido.GetId()),
 			(wx.ACCEL_CTRL | wx.ACCEL_SHIFT, ord('M'), miListarLidos.GetId()),
+			(wx.ACCEL_CTRL | wx.ACCEL_SHIFT, ord('P'), miPlano.GetId()),
 			(wx.ACCEL_CTRL, ord('G'), miGerenciarBiblias.GetId()),
 			(wx.ACCEL_CTRL, ord('B'), miBackup.GetId()),
 			(wx.ACCEL_CTRL, ord('D'), miDevocional.GetId()),
@@ -1071,7 +1663,16 @@ class BibliaFrame(wx.Frame):
 		self._devocionalAberto = False
 		wx.CallLater(2500, self._devocionalAoIniciar)
 
-		if self.configManager.get_skip_continue_prompt():
+		if self.planManager.foi_iniciado() and self.planManager.total_dias():
+			# Quem já iniciou o plano quer só a leitura do plano:
+			# abre direto na tela do plano, sem a pergunta de
+			# continuar a leitura nem a lista de livros. O Esc
+			# volta para a lista de livros, e o Ctrl+Shift+P
+			# continua abrindo o plano normalmente. Não abre o
+			# plano sozinho ao ligar o NVDA — só quando a pessoa
+			# abre o Open Bible.
+			wx.CallAfter(self.abrirPlano)
+		elif self.configManager.get_skip_continue_prompt():
 			# Aguarda o NVDA terminar de ler o título "Open Bible – NomeDaVersão".
 			# Estimativa: 1200ms base + 60ms por caractere do nome da versão.
 			_titulo_len = len(self.versaoAtual) if self.versaoAtual else 0
@@ -1766,6 +2367,7 @@ class BibliaFrame(wx.Frame):
 			("Ctrl+Shift+F", "Abrir favoritos"),
 			("Ctrl+M", "Marcar capítulo como lido"),
 			("Ctrl+Shift+M", "Listar capítulos lidos"),
+			("Ctrl+Shift+P", "Plano de leitura da Bíblia em 1 ano"),
 			("Ctrl+G", "Gerenciar Bíblias"),
 			("Ctrl+B", "Backup e Restauração"),
 			("Ctrl+D", "Devocional do dia (Rádio Maior Amor)"),
@@ -1803,7 +2405,7 @@ class BibliaFrame(wx.Frame):
 		dlg.Destroy()
 
 		try:
-			if self.nivel in ("livros", "capitulos", "versiculos", "busca", "favoritos") and self.lista:
+			if self.nivel in ("livros", "capitulos", "versiculos", "busca", "favoritos", "plano", "planoDia") and self.lista:
 				self.lista.SetFocus()
 			else:
 				self.txtLeitura.SetFocus()
@@ -1983,7 +2585,8 @@ class BibliaFrame(wx.Frame):
 			"selecao_index": self.lista.GetSelection(),
 			"resultadosBusca": self.resultadosBusca if self.nivel == "busca" else None,
 			"paginaAtual": self.paginaAtual if self.nivel == "busca" else None,
-			"ultimoContextoBusca": self.ultimoContextoBusca
+			"ultimoContextoBusca": self.ultimoContextoBusca,
+			"plano_dia": getattr(self, "planoDiaAtual", None)
 		}
 		self._navigationStack.append(state)
 
@@ -2057,6 +2660,16 @@ class BibliaFrame(wx.Frame):
 				pass
 			return True
 
+		if nivel in ("plano", "planoDia"):
+			self.mostrarPlano(state.get("plano_dia") or self.planoDiaAtual or self.planManager.get_dia_atual())
+			try:
+				if state["selecao_index"] != wx.NOT_FOUND:
+					self.lista.SetSelection(state["selecao_index"])
+					wx.CallAfter(self._ensureListFocus)
+			except Exception:
+				pass
+			return True
+
 		return False
 
 	def _updateVisibleButtons(self, visible_buttons):
@@ -2064,7 +2677,8 @@ class BibliaFrame(wx.Frame):
 			self.btnLivroAnterior, self.btnAnterior, self.btnMarcarLido, self.btnProximo, self.btnProximoLivro,
 			self.btnCopiar, self.btnAdicionarNota, self.btnRemoverNota, self.btnBuscar,
 			self.btnFavoritos, self.btnPagAnterior, self.btnPagProxima,
-			self.btnLimparBusca
+			self.btnLimparBusca, self.btnIrParaDiaPlano, self.btnStatusPlano,
+			self.btnContinuarPlano
 		]
 
 		visible_set = set(visible_buttons)
@@ -2091,6 +2705,7 @@ class BibliaFrame(wx.Frame):
 
 	def mostrarLivros(self, announce=True):
 		self._pararLeituraSeAtiva()
+		self._leituraDoPlano = False
 		self._navigationStack.clear()
 		self.nivel = "livros"
 		self._trocarLista(usarListBox=False)
@@ -2141,6 +2756,7 @@ class BibliaFrame(wx.Frame):
 
 	def mostrarCapitulos(self, livro):
 		self._pararLeituraSeAtiva()
+		self._leituraDoPlano = False
 		self.nivel = "capitulos"
 		self._trocarLista(usarListBox=True)
 		self._limparSelecao()
@@ -2280,6 +2896,14 @@ class BibliaFrame(wx.Frame):
 		self._resetMarksForLevel()
 		self.livroAtual = livro
 		self.capituloAtual = capitulo
+
+		# Leitura do plano: só abrir o capítulo NÃO marca ele como
+		# lido. O capítulo só conta como lido quando o leitor
+		# termina ele: apertando "Próximo" para avançar
+		# (_proximoCapituloPlano) ou confirmando no diálogo de
+		# conclusão do dia (_dialogoConcluirDiaPlano). Antes, abrir
+		# já marcava — e só navegar pelos capítulos marcava dias
+		# inteiros como concluídos sem o leitor ter lido nada.
 
 		try:
 			self._lastVisitedBook = livro
@@ -2456,6 +3080,26 @@ class BibliaFrame(wx.Frame):
 				self.mostrarVersiculos(item["livro"], item["capitulo"])
 			return
 
+		if self.nivel == "plano":
+			# Enter numa leitura do dia abre o capítulo. O dia já
+			# está aberto na mesma tela — o popup escolhe o dia,
+			# sem Enter.
+			if 0 <= idx < len(self.planoLeituras):
+				sigla, cap = self.planoLeituras[idx]
+				caps_livro = self.bibleManager.bible_tree.get(sigla)
+				if not caps_livro:
+					wx.MessageBox(f"O livro de {NOMES_LIVROS.get(sigla, sigla)} não está disponível nesta versão da Bíblia.", "Indisponível", wx.OK | wx.ICON_WARNING)
+					return
+				if cap not in caps_livro:
+					wx.MessageBox(f"Capítulo {cap} não encontrado em {NOMES_LIVROS.get(sigla, sigla)}.", "Erro", wx.OK | wx.ICON_ERROR)
+					return
+				self._ultimoLivroSelecionado = sigla
+				self._ultimoCapituloSelecionado = cap
+				self._leituraDoPlano = True
+				self._push_navigation_state()
+				self.mostrarVersiculos(sigla, cap)
+			return
+
 	def abrirEditorTexto(self):
 		self._pararLeituraSeAtiva()
 		idx = self.lista.GetSelection()
@@ -2560,14 +3204,35 @@ class BibliaFrame(wx.Frame):
 			self._ultimoLivroSelecionado = self.livroAtual
 			self.mostrarLivros()
 			self._bip()  # avisa: próximo Escape fecha o programa
-		elif self.nivel in ("busca", "favoritos", "lidos"):
+		elif self.nivel in ("busca", "favoritos", "lidos", "plano", "planoDia"):
 			self.mostrarLivros()
 			self._bip()  # avisa: próximo Escape fecha o programa
 		else:
 			self.Close()  # já está na lista de livros: fecha
 
+	def _capituloAnteriorPlano(self):
+		"""Botão "Capítulo anterior" dentro da leitura do plano:
+		volta para o capítulo anterior do mesmo dia. No primeiro
+		capítulo do dia, não faz nada."""
+		dia = self.planoDiaAtual or self.planManager.dia_do_capitulo(self.livroAtual, self.capituloAtual)
+		if not dia:
+			return
+		leituras = self.planManager.dia(dia)
+		indice = None
+		for i, (sigla, cap) in enumerate(leituras):
+			if sigla == self.livroAtual and cap == self.capituloAtual:
+				indice = i
+				break
+		if indice is None or indice == 0:
+			return
+		sigla, cap = leituras[indice - 1]
+		self._abrirCapituloPlano(sigla, cap)
+
 	def capituloAnterior(self):
 		self._pararLeituraSeAtiva()
+		if getattr(self, "_leituraDoPlano", False) and self.nivel == "versiculos":
+			self._capituloAnteriorPlano()
+			return
 		if self.nivel == "versiculos" and self.capituloAtual is not None and self.capitulos:
 			try:
 				idx = self.capitulos.index(self.capituloAtual)
@@ -2580,6 +3245,9 @@ class BibliaFrame(wx.Frame):
 
 	def proximoCapitulo(self):
 		self._pararLeituraSeAtiva()
+		if getattr(self, "_leituraDoPlano", False) and self.nivel == "versiculos":
+			self._proximoCapituloPlano()
+			return
 		if self.nivel == "versiculos" and self.capituloAtual is not None and self.capitulos:
 			try:
 				idx = self.capitulos.index(self.capituloAtual)
@@ -3544,6 +4212,7 @@ class BibliaFrame(wx.Frame):
 
 	def mostrarFavoritos(self):
 		self._pararLeituraSeAtiva()
+		self._leituraDoPlano = False
 		self.nivel = "favoritos"
 		self._trocarLista(usarListBox=True)
 		self._resetMarksForLevel()
@@ -3592,6 +4261,7 @@ class BibliaFrame(wx.Frame):
 
 	def mostrarCapitulosLidos(self):
 		self._pararLeituraSeAtiva()
+		self._leituraDoPlano = False
 		self.nivel = "lidos"
 		self._trocarLista(usarListBox=True)
 		self._resetMarksForLevel()
@@ -3664,6 +4334,597 @@ class BibliaFrame(wx.Frame):
 			if self.lidosPaginaAtual < totalPaginas:
 				self.lidosPaginaAtual += 1
 				self.mostrarCapitulosLidos()
+
+	def _updateButtonsForPlano(self):
+		self.btnAnterior.Disable()
+		self.btnProximo.Disable()
+		self.btnCopiar.Disable()
+		self.btnAdicionarNota.Disable()
+		self.btnRemoverNota.Disable()
+		self.btnMarcarLido.Disable()
+		self.btnPagAnterior.Disable()
+		self.btnPagProxima.Disable()
+		self.btnLimparBusca.Disable()
+		self.btnBuscar.Enable()
+		self.btnFavoritos.Enable()
+
+		# Plano (uma só tela): só o botão de situação e o Continuar.
+		# O "Ir para o dia do plano" NÃO aparece aqui — o popup com
+		# os dias faz o papel dele. "Buscar na Bíblia" e "Favoritos"
+		# não aparecem em nenhuma tela do plano.
+		botoes = [self.btnStatusPlano, self.btnContinuarPlano]
+		self.btnStatusPlano.Enable()
+		self.btnContinuarPlano.Enable()
+		self._updateVisibleButtons(botoes)
+
+	def _itensEscolhaDiaPlano(self):
+		"""Itens do popup de dias: "Dia N de 365 — <data>", com
+		" — concluído" no fim dos dias já lidos por inteiro."""
+		itens = []
+		for n in range(1, 366):
+			sufixo = " — concluído" if self.planManager.dia_concluido(n) else ""
+			itens.append(f"Dia {n} de 365 — {self.planManager.data_do_dia_texto(n)}{sufixo}")
+		return itens
+
+	def _atualizarItensEscolhaDia(self):
+		"""Refaz os itens do popup (o "concluído" muda quando um dia
+		é lido) mantendo o dia selecionado."""
+		try:
+			sel = self.escolhaDiaPlano.GetSelection()
+			self.escolhaDiaPlano.SetItems(self._itensEscolhaDiaPlano())
+			if sel != wx.NOT_FOUND:
+				self.escolhaDiaPlano.SetSelection(sel)
+		except Exception:
+			pass
+
+	def _aoEscolherDiaPlano(self, event):
+		"""Escolheu um dia no popup: mostra o detalhe dele na mesma
+		tela, sem Enter. O foco fica no popup, para continuar
+		navegando com as setas."""
+		idx = self.escolhaDiaPlano.GetSelection()
+		if idx == wx.NOT_FOUND:
+			return
+		dia = idx + 1
+		if 1 <= dia <= 365:
+			self._mostrarDetalheDiaPlano(dia, anunciar=True)
+
+	def _mostrarDetalheDiaPlano(self, dia, anunciar=True):
+		"""Detalhe de um dia do plano na mesma tela: leituras com o
+		seu estado ("— concluído" / "— incompleto"), linha do dia e
+		botão de situação. Não muda o nível nem empilha navegação —
+		só olhar outro dia não muda onde o leitor está."""
+		dia = min(max(int(dia), 1), 365)
+		self.planoDiaAtual = dia
+		self.planoLeituras = self.planManager.dia(dia)
+
+		linhas = []
+		for sigla, cap in self.planoLeituras:
+			nome = NOMES_LIVROS.get(sigla, sigla)
+			marcado = " — concluído" if self.readManager.is_read(sigla, cap) else " — incompleto"
+			linhas.append(f"{nome} {cap}{marcado}")
+
+		self.lista.Freeze()
+		self.lista.Clear()
+		if linhas:
+			self.lista.AppendItems(linhas)
+		self.lista.Thaw()
+
+		if linhas:
+			self.lista.SetSelection(0)
+		else:
+			self.lista.SetSelection(wx.NOT_FOUND)
+
+		concluido = self.planManager.dia_concluido(dia)
+		sufixo = " — concluído" if concluido else ""
+		linha_dia = f"Dia {dia} de 365 — {self.planManager.data_do_dia_texto(dia)}{sufixo}"
+		status = self.planManager.status_em_dia()
+		self.SetTitle("Open Bible" + (f" – {self.versaoAtual}" if self.versaoAtual else "") + f" – Plano de leitura, dia {dia} de 365{sufixo}")
+		try:
+			self.btnStatusPlano.SetLabel(status)
+			self._atualizarItensEscolhaDia()
+			self.escolhaDiaPlano.SetSelection(dia - 1)
+		except Exception:
+			pass
+
+		try:
+			self._atualizarContexto(livro=None, capitulo=None)
+			self.txtLeitura.Freeze()
+			self.txtLeitura.SetValue("\n".join([linha_dia] + linhas))
+			self.txtLeitura.SetInsertionPoint(0)
+			self.txtLeitura.ShowPosition(0)
+			self.txtLeitura.Thaw()
+		except Exception:
+			pass
+		self.leituraIndice = 0
+		self._leituraTotalVersos = 0
+		if anunciar:
+			self.anunciar(f"Dia {dia} de 365, {self.planManager.data_do_dia_texto(dia)}. {status}.{' Concluído.' if concluido else ''}")
+
+	def _mostrarDetalhesStatusPlano(self):
+		"""Detalhes da situação do plano (botão "Em dia" / "N dias
+		perdidos"): nome do plano, dia atual com a porcentagem,
+		data de início (a data do dia 1) e data do término (a data
+		do dia 365), e os botões "Lembrete" e "Restaurar plano para
+		os padrões". Restaurar pede confirmação primeiro ("Tem
+		certeza? ..."): apaga o progresso do plano em
+		plano_progresso.json e desmarca os capítulos do plano em
+		capitulos_lidos.json — capítulos lidos fora do plano são
+		mantidos — mas NÃO apaga os lembretes configurados. Depois
+		de restaurar, volta para a tela de boas-vindas. As
+		informações ficam em texto fixo, e o NVDA lê o conteúdo
+		do diálogo diretamente ao abrir; o Tab chega aos botões.
+		Abaixo das informações, uma linha de aviso junto ao botão
+		Restaurar: só restaurar se tiver certeza. O foco inicial
+		é o botão "Lembrete", e o botão padrão (Enter) é o
+		"Fechar" — o "Restaurar" nunca é o foco inicial nem o
+		padrão."""
+		pm = self.planManager
+		dia = pm.get_dia_atual()
+		porcentagem = int(dia * 100 / 365)
+		inicio = pm.data_do_dia_texto_com_ano(1)
+		termino = pm.data_do_dia_texto_com_ano(365)
+		dlg = wx.Dialog(self, title="Situação do plano de leitura")
+		# Texto fixo: o NVDA lê as informações diretamente ao
+		# abrir o diálogo, sem precisar navegar com as setas.
+		texto = wx.StaticText(dlg, label=f"Plano de Leitura da Bíblia em 1 Ano\n\nDia {dia} de 365 ({porcentagem}%)\n\nData de início: {inicio}\nData do término: {termino}")
+		# Os botões são criados na ordem do Tab: Lembrete, Restaurar,
+		# Fechar. No wx, o primeiro botão criado é o que recebe o
+		# foco inicial — por isso o Restaurar nunca pode ser criado
+		# primeiro: ele é o botão perigoso (apaga o plano) e um
+		# Enter errado apagaria o progresso.
+		btnLembrete = wx.Button(dlg, label="Lembrete")
+		btnRestaurar = wx.Button(dlg, label="Restaurar plano para os padrões")
+		btnFechar = wx.Button(dlg, label="Fechar")
+		btnFechar.Bind(wx.EVT_BUTTON, lambda e: dlg.EndModal(wx.ID_OK))
+
+		def _aoLembrete(event):
+			if self._dialogoLembretePlano():
+				self.anunciar("Lembretes do plano salvos.")
+
+		btnLembrete.Bind(wx.EVT_BUTTON, _aoLembrete)
+
+		def _aoRestaurar(event):
+			confirmar = wx.MessageBox("Tem certeza? Isso apaga todo o progresso do plano, volta para o dia 1 e desmarca os capítulos do plano como não lidos.", "Restaurar plano", wx.YES_NO | wx.ICON_WARNING)
+			if confirmar != wx.YES:
+				return
+			pm.restaurar_plano()
+			dlg.EndModal(wx.ID_OK)
+
+		btnRestaurar.Bind(wx.EVT_BUTTON, _aoRestaurar)
+		# Aviso curto junto ao botão perigoso: o NVDA lê o texto
+		# fixo do diálogo ao abrir, então o aviso é lido junto
+		# com as informações.
+		aviso = wx.StaticText(dlg, label="Atenção: restaurar apaga todo o progresso do plano. Só faça se tiver certeza.")
+		sizer = wx.BoxSizer(wx.VERTICAL)
+		sizer.Add(texto, 0, wx.ALL, 12)
+		sizer.Add(aviso, 0, wx.ALL, 12)
+		sizerBotoes = wx.BoxSizer(wx.HORIZONTAL)
+		sizerBotoes.Add(btnLembrete, 0, wx.ALL, 6)
+		sizerBotoes.Add(btnRestaurar, 0, wx.ALL, 6)
+		sizerBotoes.Add(btnFechar, 0, wx.ALL, 6)
+		sizer.Add(sizerBotoes, 0, wx.ALL | wx.ALIGN_CENTER, 6)
+		dlg.SetSizer(sizer)
+		sizer.Fit(dlg)
+		self._bind_global_shortcuts_to_dialog(dlg)
+		# Foco inicial no Lembrete (primeiro botão, seguro) e botão
+		# padrão no Fechar: o Enter fecha o diálogo e nunca restaura
+		# o plano por acidente.
+		btnFechar.SetDefault()
+		btnLembrete.SetFocus()
+		dlg.ShowModal()
+		dlg.Destroy()
+		if not pm.foi_iniciado():
+			# Restaurou: volta para a tela de boas-vindas. Se o
+			# leitor fechar a tela de boas-vindas sem iniciar, a
+			# tela do plano mostra o dia 1 de novo.
+			self.abrirPlano()
+			if not pm.foi_iniciado():
+				self._mostrarDetalheDiaPlano(1, anunciar=False)
+
+	def _dialogoLembretePlano(self):
+		"""Configura os lembretes do plano: cada lembrete tem a sua
+		própria caixa para ligar/desligar e a sua hora e minuto em
+		caixas de rolagem (setas para cima/baixo, sem precisar
+		digitar). Um lembrete só avisa quando a caixa dele está
+		marcada; caixa desmarcada desliga aquele lembrete. Abaixo,
+		dois lembretes de repetição: "Repetir a cada 30 minutos"
+		e "Repetir a cada 60 minutos" — só uma das duas fica
+		marcada (marcar uma desmarca a outra); enquanto o dia não
+		estiver concluído, o aviso volta a cada 30 ou 60 minutos
+		depois do último aviso do dia. Devolve True se salvou."""
+		pm = self.planManager
+		hora1, ativo1, hora2, ativo2 = pm.get_lembretes()
+		rep30, rep60 = pm.get_repeticao()
+
+		def _partes(horario, padrao_hora, padrao_minuto):
+			"""Devolve (hora, minuto) de um horário "HH:MM" salvo;
+			sem horário salvo, usa o padrão."""
+			try:
+				hora, minuto = horario.split(":")
+				return int(hora), int(minuto)
+			except Exception:
+				return padrao_hora, padrao_minuto
+
+		h1, m1 = _partes(hora1, 8, 0)
+		h2, m2 = _partes(hora2, 20, 0)
+		dlg = wx.Dialog(self, title="Lembrete do plano de leitura")
+		texto = wx.StaticText(dlg, label="O Open Bible avisa na hora da leitura do dia, com uma notificação do Windows e um anúncio do NVDA.\n\nMarque a caixa do lembrete e escolha a hora e o minuto com as setas (sem precisar digitar). PageUp e PageDown avançam de 10 em 10, Home vai ao início e End vai ao fim. Deixe a caixa desmarcada para desligar aquele lembrete.\n\nSe marcar \"Repetir a cada 30 minutos\" ou \"Repetir a cada 60 minutos\" (só uma das duas fica marcada), o aviso volta a cada 30 ou 60 minutos enquanto o dia não estiver concluído — para o caso de perder o primeiro aviso.\n\nSe o computador estiver desligado ou o NVDA fechado na hora, o aviso não aparece.")
+		chk1 = wx.CheckBox(dlg, label="Lembrete 1")
+		chk1.SetValue(ativo1)
+		rotHora1 = wx.StaticText(dlg, label="Hora:")
+		spinHora1 = wx.SpinCtrl(dlg, min=0, max=23, initial=h1)
+		acessivelHora1 = _definir_nome_acessivel(spinHora1, "Hora do lembrete 1")
+		_ligar_saltos_caixa_rolagem(spinHora1, 0, 23)
+		rotMin1 = wx.StaticText(dlg, label="Minuto:")
+		spinMin1 = wx.SpinCtrl(dlg, min=0, max=59, initial=m1)
+		acessivelMin1 = _definir_nome_acessivel(spinMin1, "Minuto do lembrete 1")
+		_ligar_saltos_caixa_rolagem(spinMin1, 0, 59)
+		chk2 = wx.CheckBox(dlg, label="Lembrete 2")
+		chk2.SetValue(ativo2)
+		rotHora2 = wx.StaticText(dlg, label="Hora:")
+		spinHora2 = wx.SpinCtrl(dlg, min=0, max=23, initial=h2)
+		acessivelHora2 = _definir_nome_acessivel(spinHora2, "Hora do lembrete 2")
+		_ligar_saltos_caixa_rolagem(spinHora2, 0, 23)
+		rotMin2 = wx.StaticText(dlg, label="Minuto:")
+		spinMin2 = wx.SpinCtrl(dlg, min=0, max=59, initial=m2)
+		acessivelMin2 = _definir_nome_acessivel(spinMin2, "Minuto do lembrete 2")
+		_ligar_saltos_caixa_rolagem(spinMin2, 0, 59)
+		chkRep30 = wx.CheckBox(dlg, label="Repetir a cada 30 minutos")
+		chkRep30.SetValue(rep30)
+		chkRep60 = wx.CheckBox(dlg, label="Repetir a cada 60 minutos")
+		chkRep60.SetValue(rep60)
+
+		def _aoRep30(event):
+			# Só uma repetição fica marcada: marcar a de 30
+			# desmarca a de 60.
+			if chkRep30.GetValue():
+				chkRep60.SetValue(False)
+
+		def _aoRep60(event):
+			if chkRep60.GetValue():
+				chkRep30.SetValue(False)
+
+		chkRep30.Bind(wx.EVT_CHECKBOX, _aoRep30)
+		chkRep60.Bind(wx.EVT_CHECKBOX, _aoRep60)
+		btnSalvar = wx.Button(dlg, label="Salvar")
+		btnCancelar = wx.Button(dlg, label="Cancelar")
+		btnCancelar.Bind(wx.EVT_BUTTON, lambda e: dlg.EndModal(wx.ID_CANCEL))
+
+		def _aoSalvar(event):
+			t1 = "%02d:%02d" % (spinHora1.GetValue(), spinMin1.GetValue())
+			t2 = "%02d:%02d" % (spinHora2.GetValue(), spinMin2.GetValue())
+			a1 = chk1.GetValue()
+			a2 = chk2.GetValue()
+			try:
+				pm.set_lembretes(t1, a1, t2, a2)
+				pm.set_repeticao(chkRep30.GetValue(), chkRep60.GetValue())
+			except ValueError:
+				wx.MessageBox("Horário inválido. Use a hora de 0 a 23 e o minuto de 0 a 59.", "Lembrete", wx.OK | wx.ICON_ERROR)
+				self.anunciar("Horário inválido.")
+				return
+			dlg.EndModal(wx.ID_OK)
+
+		btnSalvar.Bind(wx.EVT_BUTTON, _aoSalvar)
+		sizer = wx.BoxSizer(wx.VERTICAL)
+		sizer.Add(texto, 0, wx.ALL, 12)
+		linha1 = wx.BoxSizer(wx.HORIZONTAL)
+		linha1.Add(chk1, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha1.Add(rotHora1, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha1.Add(spinHora1, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha1.Add(rotMin1, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha1.Add(spinMin1, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		sizer.Add(linha1, 0, wx.ALL, 6)
+		linha2 = wx.BoxSizer(wx.HORIZONTAL)
+		linha2.Add(chk2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha2.Add(rotHora2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha2.Add(spinHora2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha2.Add(rotMin2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		linha2.Add(spinMin2, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+		sizer.Add(linha2, 0, wx.ALL, 6)
+		sizer.Add(chkRep30, 0, wx.ALL, 6)
+		sizer.Add(chkRep60, 0, wx.ALL, 6)
+		sizerBotoes = wx.BoxSizer(wx.HORIZONTAL)
+		sizerBotoes.Add(btnSalvar, 0, wx.ALL, 6)
+		sizerBotoes.Add(btnCancelar, 0, wx.ALL, 6)
+		sizer.Add(sizerBotoes, 0, wx.ALL | wx.ALIGN_CENTER, 6)
+		dlg.SetSizer(sizer)
+		sizer.Fit(dlg)
+		self._bind_global_shortcuts_to_dialog(dlg)
+		resultado = dlg.ShowModal()
+		dlg.Destroy()
+		return resultado == wx.ID_OK
+
+	def mostrarPlano(self, dia=None):
+		"""Tela única do plano: em cima, um popup com os 365 dias
+		(abre, navega com as setas até o dia certo); embaixo, o
+		detalhe do dia escolhido — linha do dia, botão de situação,
+		lista de leituras e botão Continuar. Não precisa de Enter
+		para abrir o dia: escolher no popup já mostra o detalhe.
+		Enter numa leitura abre o capítulo; Esc sai do plano."""
+		self._pararLeituraSeAtiva()
+		# O progresso pode ter mudado fora desta tela (o lembrete
+		# grava "já avisado hoje" no mesmo arquivo): relê do disco.
+		try:
+			self.planManager.recarregar_progresso()
+		except Exception:
+			pass
+		self.nivel = "plano"
+		self._leituraDoPlano = False
+		self._trocarLista(usarListBox=True)
+		self._limparSelecao()
+		self._resetMarksForLevel()
+		if dia is None:
+			dia = self.planManager.get_dia_atual()
+		dia = min(max(int(dia), 1), 365)
+		self._updateButtonsForPlano()
+		self._mostrarDetalheDiaPlano(dia, anunciar=True)
+		# Ordem de Tab: linha do dia (txtLeitura) → popup de dias →
+		# botão de situação → lista de leituras → Continuar. O botão
+		# "Ir para o dia do plano" fica escondido nesta tela — o
+		# popup faz o papel dele.
+		try:
+			self.escolhaDiaPlano.MoveAfterInTabOrder(self.txtLeitura)
+			self.btnStatusPlano.MoveAfterInTabOrder(self.escolhaDiaPlano)
+			self.lista.MoveAfterInTabOrder(self.btnStatusPlano)
+			self.btnContinuarPlano.MoveAfterInTabOrder(self.lista)
+		except Exception:
+			pass
+		# O foco começa na linha do dia, para o NVDA anunciar o dia
+		# primeiro; com Tab vem o popup, depois a situação, depois
+		# a lista, depois o Continuar.
+		try:
+			self.txtLeitura.SetInsertionPoint(0)
+		except Exception:
+			pass
+		wx.CallAfter(self.txtLeitura.SetFocus)
+
+	def mostrarPlanoDia(self, dia):
+		"""Compatibilidade: antes o dia abria numa tela separada;
+		agora tudo fica na mesma tela do plano — só mostra o
+		detalhe do dia."""
+		self.mostrarPlano(dia)
+
+	def _dialogoBoasVindasPlano(self):
+		"""Tela de boas-vindas do plano: aparece só na primeira vez
+		que o plano é aberto (o plano ainda não foi iniciado).
+		Mostra o nome do plano, o que ele é e o crédito, com o
+		botão "Iniciar plano". Devolve True se o leitor apertou
+		"Iniciar plano"."""
+		dlg = wx.Dialog(self, title="Plano de Leitura da Bíblia em 1 Ano")
+		texto = wx.StaticText(dlg, label="Plano de Leitura da Bíblia em 1 Ano\n\nLeia a Bíblia toda em 1 ano: 365 dias, de Gênesis a Apocalipse, com alguns capítulos por dia.\n\nPlano baseado no plano público de Mateus Eleutério.")
+		btnIniciar = wx.Button(dlg, label="Iniciar plano")
+		btnCancelar = wx.Button(dlg, label="Cancelar")
+		btnIniciar.Bind(wx.EVT_BUTTON, lambda e: dlg.EndModal(wx.ID_OK))
+		btnCancelar.Bind(wx.EVT_BUTTON, lambda e: dlg.EndModal(wx.ID_CANCEL))
+		sizer = wx.BoxSizer(wx.VERTICAL)
+		sizer.Add(texto, 0, wx.ALL, 12)
+		sizerBotoes = wx.BoxSizer(wx.HORIZONTAL)
+		sizerBotoes.Add(btnIniciar, 0, wx.ALL, 6)
+		sizerBotoes.Add(btnCancelar, 0, wx.ALL, 6)
+		sizer.Add(sizerBotoes, 0, wx.ALL | wx.ALIGN_CENTER, 6)
+		dlg.SetSizer(sizer)
+		sizer.Fit(dlg)
+		self._bind_global_shortcuts_to_dialog(dlg)
+		resultado = dlg.ShowModal()
+		dlg.Destroy()
+		return resultado == wx.ID_OK
+
+	def abrirPlano(self):
+		"""Abre o plano de leitura. Na primeira vez, mostra a tela
+		de boas-vindas (nome, descrição e o botão 'Iniciar
+		plano'); depois de apertar o botão, o leitor escolhe em
+		qual dia começar: 1 para começar hoje do zero, ou o dia
+		em que já está (por exemplo, 360, para quem já acompanha
+		o plano em outro aplicativo). Depois de iniciado,
+		Ctrl+Shift+P vai direto para a tela do plano."""
+		self._pararLeituraSeAtiva()
+		if not self.planManager.total_dias():
+			wx.MessageBox("O plano de leitura não foi encontrado neste complemento.", "Plano de leitura", wx.OK | wx.ICON_ERROR)
+			return
+		if not self.planManager.foi_iniciado():
+			if not self._dialogoBoasVindasPlano():
+				return
+			while True:
+				dlg = wx.TextEntryDialog(self, "Como você quer começar?\n\nDigite 1 para começar hoje no dia 1, ou digite o dia em que você já está (por exemplo, 360, se você já acompanha o plano em outro aplicativo).\n\nDigite o dia inicial (1 a 365):", "Iniciar plano de leitura", value="1")
+				self._bind_global_shortcuts_to_dialog(dlg)
+				if dlg.ShowModal() == wx.ID_OK:
+					texto = dlg.GetValue().strip()
+					dlg.Destroy()
+					try:
+						dia = int(texto)
+					except ValueError:
+						wx.MessageBox("Digite um número de 1 a 365.", "Erro", wx.OK | wx.ICON_ERROR)
+						continue
+					if not 1 <= dia <= 365:
+						wx.MessageBox("Digite um número de 1 a 365.", "Erro", wx.OK | wx.ICON_ERROR)
+						continue
+					self.planManager.set_dia_atual(dia)
+					break
+				else:
+					dlg.Destroy()
+					return
+		self._push_navigation_state()
+		self.mostrarPlano()
+
+	def irParaDiaPlano(self):
+		"""Escolhe o dia do plano (1 a 365) e mostra o detalhe dele
+		na mesma tela do plano."""
+		self._pararLeituraSeAtiva()
+		if not self.planManager.total_dias():
+			wx.MessageBox("O plano de leitura não foi encontrado neste complemento.", "Plano de leitura", wx.OK | wx.ICON_ERROR)
+			return
+		atual = self.planManager.get_dia_atual()
+		while True:
+			dlg = wx.TextEntryDialog(self, "Digite o número do dia para ir até ele (1 a 365).\n\nEste botão só mostra outro dia na tela do plano — para ler um capítulo, escolha o dia e depois o capítulo.", "Ir para o dia do plano", value=str(atual))
+			self._bind_global_shortcuts_to_dialog(dlg)
+			if dlg.ShowModal() == wx.ID_OK:
+				texto = dlg.GetValue().strip()
+				dlg.Destroy()
+				try:
+					dia = int(texto)
+				except ValueError:
+					wx.MessageBox("Digite um número de 1 a 365.", "Erro", wx.OK | wx.ICON_ERROR)
+					continue
+				if not 1 <= dia <= 365:
+					wx.MessageBox("Digite um número de 1 a 365.", "Erro", wx.OK | wx.ICON_ERROR)
+					continue
+				# Só vai até o dia para VER — não muda o dia atual
+				# do leitor. Antes, pular para outro dia mudava onde
+				# o leitor estava e a situação ("Em dia" / "dias
+				# perdidos") passava a ser calculada a partir do dia
+				# visto, não do dia de verdade.
+				# (O break ficava dentro do "if" inválido, depois do
+				# continue — era código morto, e um dia válido fazia
+				# o diálogo abrir de novo sem parar.)
+				break
+			else:
+				dlg.Destroy()
+				return
+		if self.nivel == "plano":
+			self._navigationStack = [s for s in self._navigationStack if s.get("nivel") != "planoDia"]
+			self.mostrarPlano(dia)
+		else:
+			self.abrirPlano()
+			if self.planManager.foi_iniciado():
+				self.mostrarPlano(dia)
+
+	def _abrirCapituloPlano(self, sigla, cap):
+		"""Abre um capítulo do plano com as mesmas proteções de
+		abrir(): avisa se o livro ou o capítulo não existe nesta
+		versão da Bíblia, em vez de travar. Não empilha o estado de
+		navegação — quem chama decide se empilha (Continuar) ou não
+		(Próximo, que já está dentro da leitura do dia)."""
+		caps_livro = self.bibleManager.bible_tree.get(sigla)
+		if not caps_livro:
+			wx.MessageBox(f"O livro de {NOMES_LIVROS.get(sigla, sigla)} não está disponível nesta versão da Bíblia.", "Indisponível", wx.OK | wx.ICON_WARNING)
+			return False
+		if cap not in caps_livro:
+			wx.MessageBox(f"Capítulo {cap} não encontrado em {NOMES_LIVROS.get(sigla, sigla)}.", "Erro", wx.OK | wx.ICON_ERROR)
+			return False
+		self._ultimoLivroSelecionado = sigla
+		self._ultimoCapituloSelecionado = cap
+		self._leituraDoPlano = True
+		self.mostrarVersiculos(sigla, cap)
+		return True
+
+	def continuarPlanoDia(self):
+		"""Botão "Continuar" do plano: abre o primeiro capítulo
+		ainda não lido do dia escolhido (ou o primeiro, se todos
+		já foram lidos)."""
+		dia = self.planoDiaAtual or self.planManager.get_dia_atual()
+		leituras = self.planManager.dia(dia)
+		if not leituras:
+			return
+		alvo = None
+		for sigla, cap in leituras:
+			if not self.readManager.is_read(sigla, cap):
+				alvo = (sigla, cap)
+				break
+		if alvo is None:
+			alvo = leituras[0]
+		self.planoDiaAtual = dia
+		self.planoLeituras = leituras
+		self._push_navigation_state()
+		self._abrirCapituloPlano(alvo[0], alvo[1])
+
+	def _proximoCapituloPlano(self):
+		"""Botão "Próximo" dentro da leitura do plano: vai para o
+		próximo capítulo do dia. Apertar "Próximo" marca como lido
+		o capítulo que o leitor está deixando — só abrir um
+		capítulo não marca nada. No último capítulo do dia, abre o
+		diálogo de conclusão do dia — mas só se todos os capítulos
+		do dia já foram lidos; se ainda faltar algum, volta para o
+		primeiro capítulo não lido do dia."""
+		dia = self.planoDiaAtual or self.planManager.dia_do_capitulo(self.livroAtual, self.capituloAtual)
+		if not dia:
+			return
+		leituras = self.planManager.dia(dia)
+		indice = None
+		for i, (sigla, cap) in enumerate(leituras):
+			if sigla == self.livroAtual and cap == self.capituloAtual:
+				indice = i
+				break
+		if indice is None:
+			return
+		# Terminar o capítulo: apertar "Próximo" marca como lido o
+		# capítulo que o leitor está deixando. No último capítulo
+		# do dia, marcar aqui antes de conferir faz o diálogo de
+		# conclusão aparecer quando todos os capítulos do dia já
+		# foram terminados.
+		try:
+			self.readManager.mark_read(self.livroAtual, self.capituloAtual)
+		except Exception:
+			pass
+		if indice < len(leituras) - 1:
+			sigla, cap = leituras[indice + 1]
+			self._abrirCapituloPlano(sigla, cap)
+			return
+		if self.planManager.dia_concluido(dia):
+			self._dialogoConcluirDiaPlano(dia)
+			return
+		self.anunciar("Ainda há capítulos não lidos neste dia.")
+		for sigla, cap in leituras:
+			if not self.readManager.is_read(sigla, cap):
+				self.planoDiaAtual = dia
+				self.planoLeituras = leituras
+				self._abrirCapituloPlano(sigla, cap)
+				return
+
+	def _dialogoConcluirDiaPlano(self, dia):
+		"""Último capítulo do dia: o dia só fica concluído quando o
+		leitor confirma aqui. "Avançar para o dia N+1" abre as
+		leituras do próximo dia; "Concluir" só confirma o dia
+		como lido e volta para a lista de dias ficando no mesmo
+		dia — o dia atual não muda. No dia 365 não há dia
+		seguinte — só "Concluir"."""
+		if dia >= 365:
+			dlg = wx.Dialog(self, title="Plano de leitura concluído")
+			texto = wx.StaticText(dlg, label="Dia 365 de 365 concluído!\n\nParabéns, você leu a Bíblia toda em um ano!")
+			btnConcluir = wx.Button(dlg, label="Concluir")
+			btnConcluir.Bind(wx.EVT_BUTTON, lambda e: dlg.EndModal(wx.ID_OK))
+			sizer = wx.BoxSizer(wx.VERTICAL)
+			sizer.Add(texto, 0, wx.ALL, 12)
+			sizer.Add(btnConcluir, 0, wx.ALL | wx.ALIGN_CENTER, 12)
+			dlg.SetSizer(sizer)
+			sizer.Fit(dlg)
+			self._bind_global_shortcuts_to_dialog(dlg)
+			if dlg.ShowModal() == wx.ID_OK:
+				self.anunciar("Dia 365 de 365 concluído!")
+				self.planManager.set_dia_atual(365)
+				self._navigationStack = [s for s in self._navigationStack if s.get("nivel") != "planoDia"]
+				self.mostrarPlano()
+			dlg.Destroy()
+			return
+		dlg = wx.Dialog(self, title="Dia concluído")
+		texto = wx.StaticText(dlg, label=f"Dia {dia} de 365 concluído, avançar para o dia {dia + 1}?")
+		btnAvancar = wx.Button(dlg, label=f"Avançar para o dia {dia + 1}")
+		btnConcluir = wx.Button(dlg, label="Concluir")
+		btnAvancar.Bind(wx.EVT_BUTTON, lambda e: dlg.EndModal(wx.ID_YES))
+		btnConcluir.Bind(wx.EVT_BUTTON, lambda e: dlg.EndModal(wx.ID_OK))
+		sizer = wx.BoxSizer(wx.VERTICAL)
+		sizer.Add(texto, 0, wx.ALL, 12)
+		sizerBotoes = wx.BoxSizer(wx.HORIZONTAL)
+		sizerBotoes.Add(btnAvancar, 0, wx.ALL, 6)
+		sizerBotoes.Add(btnConcluir, 0, wx.ALL, 6)
+		sizer.Add(sizerBotoes, 0, wx.ALL | wx.ALIGN_CENTER, 6)
+		dlg.SetSizer(sizer)
+		sizer.Fit(dlg)
+		self._bind_global_shortcuts_to_dialog(dlg)
+		resultado = dlg.ShowModal()
+		dlg.Destroy()
+		if resultado == wx.ID_YES:
+			self.anunciar(f"Dia {dia} de 365 concluído!")
+			self.planManager.set_dia_atual(dia + 1)
+			self._navigationStack = [s for s in self._navigationStack if s.get("nivel") != "planoDia"]
+			self.mostrarPlanoDia(dia + 1)
+		elif resultado == wx.ID_OK:
+			self.anunciar(f"Dia {dia} de 365 concluído!")
+			# "Concluir" só confirma o dia como lido e fica nele:
+			# o dia atual não muda e a lista continua no dia
+			# concluído. Só "Avançar para o dia N+1" muda o dia
+			# atual para o próximo dia.
+			self._navigationStack = [s for s in self._navigationStack if s.get("nivel") != "planoDia"]
+			self.mostrarPlano(dia)
 
 	def onKeyDown(self, event):
 		keyCode = event.GetKeyCode()
@@ -3809,6 +5070,9 @@ class BibliaFrame(wx.Frame):
 			return
 		if ctrl and shift and not alt and keyCode == ord('M'):
 			self._navToLidos()
+			return
+		if ctrl and shift and not alt and keyCode == ord('P'):
+			self.abrirPlano()
 			return
 		if ctrl and not shift and not alt and keyCode == ord('T'):
 			self._alternarVersaoCiclico()
@@ -4210,6 +5474,30 @@ class BibliaFrame(wx.Frame):
 			self.btnBuscar, self.btnFavoritos
 		])
 
+	def _ordenarBotoesPlano(self):
+		"""Ordem de Tab só na leitura do plano: Próximo, Capítulo
+		anterior, Copiar seleção, Adicionar nota."""
+		try:
+			self.btnProximo.MoveAfterInTabOrder(self._listaBox)
+			self.btnAnterior.MoveAfterInTabOrder(self.btnProximo)
+			self.btnCopiar.MoveAfterInTabOrder(self.btnAnterior)
+			self.btnAdicionarNota.MoveAfterInTabOrder(self.btnCopiar)
+		except Exception:
+			pass
+
+	def _restaurarOrdemBotoes(self):
+		"""Volta a ordem de Tab dos botões para a ordem de criação
+		(Copiar, Adicionar nota, Remover nota, Capítulo anterior,
+		Marcar como lido, Próximo Capítulo)."""
+		try:
+			self.btnAdicionarNota.MoveAfterInTabOrder(self.btnCopiar)
+			self.btnRemoverNota.MoveAfterInTabOrder(self.btnAdicionarNota)
+			self.btnAnterior.MoveAfterInTabOrder(self.btnRemoverNota)
+			self.btnMarcarLido.MoveAfterInTabOrder(self.btnAnterior)
+			self.btnProximo.MoveAfterInTabOrder(self.btnMarcarLido)
+		except Exception:
+			pass
+
 	def _updateButtonsForChapter(self):
 		idx = self.capitulos.index(self.capituloAtual) if (self.capitulos and self.capituloAtual in self.capitulos) else -1
 		livrosSiglas = [s for s in NOMES_LIVROS if self.bibleManager.bible_tree.get(s)]
@@ -4227,6 +5515,43 @@ class BibliaFrame(wx.Frame):
 			self.btnProximo.Enable()
 		else:
 			self.btnProximo.Disable()
+		if getattr(self, "_leituraDoPlano", False):
+			# Plano: só 4 botões, nesta ordem — "Próximo",
+			# "Capítulo anterior", "Copiar seleção", "Adicionar
+			# nota". Fora do plano, a tela do capítulo não muda.
+			self.btnProximo.SetLabel("Próximo")
+			self.btnProximo.Enable()
+			self.btnCopiar.Enable()
+			self.btnAdicionarNota.Enable()
+			self.btnRemoverNota.Disable()
+			self.btnMarcarLido.Disable()
+			self.btnPagAnterior.Disable()
+			self.btnPagProxima.Disable()
+			self.btnLimparBusca.Disable()
+			self.btnBuscar.Disable()
+			self.btnFavoritos.Disable()
+			self.btnLivroAnterior.Disable()
+			self.btnProximoLivro.Disable()
+			# "Capítulo anterior" só fica ativo se houver um
+			# capítulo anterior dentro do mesmo dia do plano.
+			try:
+				dia = self.planoDiaAtual or self.planManager.dia_do_capitulo(self.livroAtual, self.capituloAtual)
+				leituras = self.planManager.dia(dia) if dia else []
+				indice = next((i for i, (sg, cp) in enumerate(leituras) if sg == self.livroAtual and cp == self.capituloAtual), None)
+			except Exception:
+				indice = None
+			if indice:
+				self.btnAnterior.Enable()
+			else:
+				self.btnAnterior.Disable()
+			self._updateVisibleButtons([
+				self.btnProximo, self.btnAnterior,
+				self.btnCopiar, self.btnAdicionarNota,
+			])
+			self._ordenarBotoesPlano()
+			return
+		self.btnProximo.SetLabel("Próximo Capítulo")
+		self._restaurarOrdemBotoes()
 		self.btnCopiar.Enable()
 		self.btnAdicionarNota.Enable()
 		self.btnRemoverNota.Disable()
@@ -4444,6 +5769,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		super().__init__()
 		self._frame = None
 		self.menuItem = None
+		self._lembreteTimer = None
 
 		if gui and hasattr(gui, "mainFrame") and hasattr(gui.mainFrame, "sysTrayIcon"):
 			try:
@@ -4456,6 +5782,126 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		cm = ConfigManager()
 		if cm.get_speak_on_startup():
 			wx.CallLater(1500, self._speakRandomFavorite)
+
+		self._iniciarTimerLembretePlano()
+
+	def _iniciarTimerLembretePlano(self):
+		"""Verifica os lembretes do plano a cada 10 segundos: um
+		wx.Timer leve, preso à janela principal do NVDA, parado
+		quando o complemento termina. Na carga, verifica também se
+		algum horário de hoje já passou (o computador pode ter
+		ligado depois da hora, ou o NVDA ter aberto depois dela).
+		O intervalo é de 10 segundos (e não de 1 minuto) para o
+		aviso chegar no máximo uns 10 segundos depois da hora
+		marcada — a verificação em si só compara duas strings de
+		hora e o estado do dia, então continua leve. A verificação
+		da carga (10 segundos depois de abrir o NVDA) ignora o
+		registro de já avisado hoje: se um horário já passou e o
+		dia não está concluído, avisa na abertura mesmo que esse
+		horário já tenha tocado hoje — o aviso da carga é
+		registrado, então o timer não repete ele."""
+		try:
+			if not (gui and hasattr(gui, "mainFrame") and gui.mainFrame):
+				return
+			self._lembreteTimer = wx.Timer(gui.mainFrame)
+			gui.mainFrame.Bind(wx.EVT_TIMER, self._onLembreteTick, self._lembreteTimer)
+			self._lembreteTimer.Start(10000)
+			wx.CallLater(10000, self._verificarLembretePlano, True)
+		except Exception:
+			self._lembreteTimer = None
+
+	def _onLembreteTick(self, event):
+		self._verificarLembretePlano()
+
+	def _verificarLembretePlano(self, na_carga=False):
+		"""Se algum lembrete do plano está devido (caixa marcada,
+		horário de hoje já passou, dia a ler é o de hoje e ainda
+		não está concluído, ainda não avisado hoje), mostra a
+		notificação do Windows e
+		anuncia no NVDA, e marca o horário como avisado hoje. Lê
+		o progresso do disco a cada vez, para pegar mudanças
+		feitas na tela do plano sem precisar reiniciar o NVDA.
+		Com na_carga=True (a verificação única, 10 segundos depois
+		de abrir o NVDA), o registro de já avisado hoje é
+		ignorado: avisa na abertura mesmo que o horário já tenha
+		tocado hoje. O aviso da carga também é registrado, então
+		o timer não repete ele depois. Depois do aviso inicial,
+		se a repetição (30 ou 60 minutos) estiver marcada e o dia
+		ainda não estiver concluído, o aviso volta a cada 30 ou
+		60 minutos, um intervalo depois do último aviso do dia —
+		para o leitor ser lembrado mesmo sem reiniciar o NVDA."""
+		try:
+			pm = PlanManager(ReadChaptersManager())
+		except Exception:
+			return
+		try:
+			if not pm.foi_iniciado() or not pm.dias:
+				return
+			# O dia a avisar é o dia efetivo: o dia atual, ou o
+			# próximo pendente quando o dia atual já foi concluído
+			# (por exemplo, depois de apertar só "Concluir" no
+			# diálogo do dia). Sem dia pendente — plano todo lido
+			# — não há o que avisar.
+			dia = pm.dia_efetivo_atual()
+			if dia is None:
+				return
+			# O aviso é da leitura "de hoje": só avisa o dia cuja
+			# data é hoje — nunca um dia futuro (por exemplo,
+			# depois de concluir o dia 360 no dia 26, o dia
+			# efetivo é o 361, de 27 de dezembro) e nunca um dia
+			# atrasado: o dia atrasado é assunto do botão de
+			# situação ("N dias perdidos"), não do lembrete.
+			if pm.data_do_dia(dia) != datetime.date.today():
+				return
+			agora = datetime.datetime.now().strftime("%H:%M")
+			hoje = datetime.date.today().isoformat()
+			hora1, ativo1, hora2, ativo2 = pm.get_lembretes()
+			concluido = pm.dia_concluido(dia)
+			devidos = _lembretes_devidos(hora1, ativo1, hora2, ativo2, agora, hoje,
+				pm.lembrete_notificado_hoje(), concluido, ignorar_notificado=na_carga)
+			avisou = False
+			for horario in devidos:
+				self._notificarLembretePlano(dia)
+				pm.registrar_lembrete_notificado(horario)
+				pm.registrar_ultimo_aviso_lembrete(agora)
+				avisou = True
+			if not avisou:
+				# Repetição: algum horário já passou hoje e o dia
+				# ainda não está concluído — avisa de novo um
+				# intervalo (30 ou 60 minutos) depois do último
+				# aviso do dia, e para quando o dia for concluído.
+				rep30, rep60 = pm.get_repeticao()
+				algum_passou = any(a and h and h <= agora for h, a in ((hora1, ativo1), (hora2, ativo2)))
+				intervalo = _repeticao_devida(rep30, rep60, agora, hoje,
+					pm.ultimo_aviso_lembrete(), algum_passou, concluido)
+				if intervalo:
+					self._notificarLembretePlano(dia)
+					pm.registrar_ultimo_aviso_lembrete(agora)
+					avisou = True
+			if avisou and self._frame is not None:
+				# A tela do plano, se estiver aberta, guardava o
+				# progresso antigo em memória: atualiza ela para
+				# não apagar o registro de "já avisado hoje".
+				try:
+					self._frame.planManager.recarregar_progresso()
+				except Exception:
+					pass
+		except Exception:
+			pass
+
+	def _notificarLembretePlano(self, dia):
+		"""Notificação do lembrete: toast do Windows e anúncio do NVDA."""
+		texto = f"Hora da leitura de hoje — Dia {dia} de 365"
+		try:
+			notificacao = wx.adv.NotificationMessage("Open Bible — Plano de leitura", texto)
+			notificacao.Show()
+		except Exception:
+			pass
+		try:
+			if ui:
+				ui.message(texto)
+		except Exception:
+			pass
 
 	def _speakRandomFavorite(self):
 		try:
@@ -4474,6 +5920,22 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			pass
 
 	def terminate(self):
+		try:
+			if getattr(self, "_lembreteTimer", None):
+				try:
+					if self._lembreteTimer.IsRunning():
+						self._lembreteTimer.Stop()
+				except Exception:
+					pass
+				try:
+					if gui and hasattr(gui, "mainFrame") and gui.mainFrame:
+						gui.mainFrame.Unbind(wx.EVT_TIMER, handler=self._onLembreteTick, source=self._lembreteTimer)
+				except Exception:
+					pass
+		except Exception:
+			pass
+		self._lembreteTimer = None
+
 		try:
 			if self.menuItem and gui and hasattr(gui.mainFrame, "sysTrayIcon"):
 				if hasattr(gui.mainFrame.sysTrayIcon, "toolsMenu"):
