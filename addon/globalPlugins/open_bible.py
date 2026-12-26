@@ -5820,6 +5820,14 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			dia = pm.dia_efetivo_atual()
 			if dia is None:
 				return
+			# O aviso é da leitura "de hoje": nunca avisa um dia
+			# cuja data ainda está no futuro (por exemplo, depois
+			# de concluir o dia 360 no dia 26, o dia efetivo é o
+			# 361, de 27 de dezembro — ele só pode avisar amanhã).
+			# Quem está atrasado continua sendo avisado do dia
+			# pendente, cuja data já passou.
+			if pm.data_do_dia(dia) > datetime.date.today():
+				return
 			agora = datetime.datetime.now().strftime("%H:%M")
 			hoje = datetime.date.today().isoformat()
 			hora1, ativo1, hora2, ativo2 = pm.get_lembretes()
