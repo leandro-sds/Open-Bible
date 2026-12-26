@@ -1663,7 +1663,16 @@ class BibliaFrame(wx.Frame):
 		self._devocionalAberto = False
 		wx.CallLater(2500, self._devocionalAoIniciar)
 
-		if self.configManager.get_skip_continue_prompt():
+		if self.planManager.foi_iniciado() and self.planManager.total_dias():
+			# Quem já iniciou o plano quer só a leitura do plano:
+			# abre direto na tela do plano, sem a pergunta de
+			# continuar a leitura nem a lista de livros. O Esc
+			# volta para a lista de livros, e o Ctrl+Shift+P
+			# continua abrindo o plano normalmente. Não abre o
+			# plano sozinho ao ligar o NVDA — só quando a pessoa
+			# abre o Open Bible.
+			wx.CallAfter(self.abrirPlano)
+		elif self.configManager.get_skip_continue_prompt():
 			# Aguarda o NVDA terminar de ler o título "Open Bible – NomeDaVersão".
 			# Estimativa: 1200ms base + 60ms por caractere do nome da versão.
 			_titulo_len = len(self.versaoAtual) if self.versaoAtual else 0
