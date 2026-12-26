@@ -1044,6 +1044,7 @@ class BibliaFrame(wx.Frame):
 		self.btnPagProxima = wx.Button(mainPanel, label="Próxima Página")
 		self.btnLimparBusca = wx.Button(mainPanel, label="Limpar Busca")
 		self.btnIrParaDiaPlano = wx.Button(mainPanel, label="Ir para o dia do plano")
+		self.btnContinuarPlano = wx.Button(mainPanel, label="Continuar")
 
 		self._gruposBotoes = []  # (StaticBox, StaticBoxSizer, [botões]) — usado pra retemar e mostrar/esconder
 
@@ -1067,7 +1068,7 @@ class BibliaFrame(wx.Frame):
 		_grupo("Livro", [self.btnLivroAnterior, self.btnProximoLivro])
 		_grupo("Busca", [self.btnBuscar, self.btnLimparBusca, self.btnPagAnterior, self.btnPagProxima])
 		_grupo("Favoritos", [self.btnFavoritos])
-		_grupo("Plano de leitura", [self.btnIrParaDiaPlano])
+		_grupo("Plano de leitura", [self.btnIrParaDiaPlano, self.btnContinuarPlano])
 
 		navSizer.Add(self.btnSizer, 0, wx.EXPAND | wx.ALL, 4)
 		mainSizer.Add(navSizer, 3, wx.EXPAND)
@@ -1127,6 +1128,7 @@ class BibliaFrame(wx.Frame):
 		self.btnPagProxima.Bind(wx.EVT_BUTTON, lambda e: self.paginaProxima() if self.nivel == "busca" else self.paginaFavoritosProxima())
 		self.btnLimparBusca.Bind(wx.EVT_BUTTON, lambda e: self.limparBusca())
 		self.btnIrParaDiaPlano.Bind(wx.EVT_BUTTON, lambda e: self.irParaDiaPlano())
+		self.btnContinuarPlano.Bind(wx.EVT_BUTTON, lambda e: self.continuarPlanoDia())
 
 		self.Bind(wx.EVT_MENU, lambda e: self.buscar(), miBuscar)
 		self.Bind(wx.EVT_MENU, lambda e: self.irParaReferencia(), miIrPara)
@@ -2223,7 +2225,7 @@ class BibliaFrame(wx.Frame):
 			self.btnLivroAnterior, self.btnAnterior, self.btnMarcarLido, self.btnProximo, self.btnProximoLivro,
 			self.btnCopiar, self.btnAdicionarNota, self.btnRemoverNota, self.btnBuscar,
 			self.btnFavoritos, self.btnPagAnterior, self.btnPagProxima,
-			self.btnLimparBusca, self.btnIrParaDiaPlano
+			self.btnLimparBusca, self.btnIrParaDiaPlano, self.btnContinuarPlano
 		]
 
 		visible_set = set(visible_buttons)
@@ -2442,18 +2444,16 @@ class BibliaFrame(wx.Frame):
 		self.livroAtual = livro
 		self.capituloAtual = capitulo
 
-		# Leitura do plano: abrir o capítulo já marca ele como lido, e
-		# quando o último capítulo do dia é lido o dia fica concluído.
+		# Leitura do plano: abrir o capítulo já marca ele como lido.
+		# O dia só fica concluído quando o leitor confirma no diálogo
+		# que aparece no botão "Próximo" do último capítulo do dia
+		# (_dialogoConcluirDiaPlano) — aqui não se anuncia o dia nem
+		# se avança para o próximo dia sozinho.
 		if getattr(self, "_leituraDoPlano", False):
 			try:
 				self.readManager.mark_read(livro, capitulo)
 			except Exception:
 				pass
-			dia = self.planManager.dia_do_capitulo(livro, capitulo)
-			if dia and self.planManager.dia_concluido(dia) and dia not in self._diasConcluidosAnunciados:
-				self._diasConcluidosAnunciados.add(dia)
-				self.planManager.avancar_dia_atual()
-				wx.CallAfter(self.anunciar, f"Dia {dia} de 365 concluído!")
 
 		try:
 			self._lastVisitedBook = livro
@@ -2778,6 +2778,9 @@ class BibliaFrame(wx.Frame):
 
 	def proximoCapitulo(self):
 		self._pararLeituraSeAtiva()
+		if getattr(self, "_leituraDoPlano", False) and self.nivel == "versiculos":
+			self._proximoCapituloPlano()
+			return
 		if self.nivel == "versiculos" and self.capituloAtual is not None and self.capitulos:
 			try:
 				idx = self.capitulos.index(self.capituloAtual)
@@ -3878,13 +3881,15 @@ class BibliaFrame(wx.Frame):
 		self.btnBuscar.Enable()
 		self.btnFavoritos.Enable()
 
-		self._updateVisibleButtons([
-			self.btnIrParaDiaPlano, self.btnBuscar, self.btnFavoritos
-		])
+		botoes = [self.btnIrParaDiaPlano, self.btnBuscar, self.btnFavoritos]
+		if self.nivel == "planoDia":
+			botoes.append(self.btnContinuarPlano)
+			self.btnContinuarPlano.Enable()
+		self._updateVisibleButtons(botoes)
 
 	def mostrarPlano(self):
 		"""Lista rolável com os 365 dias do plano, um por linha, com a
-		data e quantos capítulos tem o dia. O dia atual fica selecionado.
+		data. O dia atual fica selecionado.
 		Um dia concluído mostra 'concluído' no fim da linha."""
 		self._pararLeituraSeAtiva()
 		self.nivel = "plano"
@@ -3896,10 +3901,8 @@ class BibliaFrame(wx.Frame):
 
 		linhas = []
 		for n in range(1, 366):
-			leituras = self.planManager.dia(n)
-			palavra = "capítulo" if len(leituras) == 1 else "capítulos"
 			sufixo = " — concluído" if self.planManager.dia_concluido(n) else ""
-			linhas.append(f"Dia {n} de 365 — {_data_do_dia_plano_texto(n)} — {len(leituras)} {palavra}{sufixo}")
+			linhas.append(f"Dia {n} de 365 — {_data_do_dia_plano_texto(n)}{sufixo}")
 
 		self.lista.Freeze()
 		self.lista.Clear()
@@ -4013,7 +4016,7 @@ class BibliaFrame(wx.Frame):
 			return
 		atual = self.planManager.get_dia_atual()
 		while True:
-			dlg = wx.TextEntryDialog(self, "Digite o dia do plano (1 a 365):", "Ir para o dia do plano", value=str(atual))
+			dlg = wx.TextEntryDialog(self, "Digite o número do dia para ir até ele (1 a 365).\n\nEste botão só muda o dia da lista do plano — para ler um capítulo, escolha o dia e depois o capítulo.", "Ir para o dia do plano", value=str(atual))
 			self._bind_global_shortcuts_to_dialog(dlg)
 			if dlg.ShowModal() == wx.ID_OK:
 				texto = dlg.GetValue().strip()
@@ -4036,6 +4039,129 @@ class BibliaFrame(wx.Frame):
 			self.mostrarPlano()
 		else:
 			self.abrirPlano()
+
+	def _abrirCapituloPlano(self, sigla, cap):
+		"""Abre um capítulo do plano com as mesmas proteções de
+		abrir(): avisa se o livro ou o capítulo não existe nesta
+		versão da Bíblia, em vez de travar. Não empilha o estado de
+		navegação — quem chama decide se empilha (Continuar) ou não
+		(Próximo, que já está dentro da leitura do dia)."""
+		caps_livro = self.bibleManager.bible_tree.get(sigla)
+		if not caps_livro:
+			wx.MessageBox(f"O livro de {NOMES_LIVROS.get(sigla, sigla)} não está disponível nesta versão da Bíblia.", "Indisponível", wx.OK | wx.ICON_WARNING)
+			return False
+		if cap not in caps_livro:
+			wx.MessageBox(f"Capítulo {cap} não encontrado em {NOMES_LIVROS.get(sigla, sigla)}.", "Erro", wx.OK | wx.ICON_ERROR)
+			return False
+		self._ultimoLivroSelecionado = sigla
+		self._ultimoCapituloSelecionado = cap
+		self._leituraDoPlano = True
+		self.mostrarVersiculos(sigla, cap)
+		return True
+
+	def continuarPlanoDia(self):
+		"""Botão "Continuar" do plano: abre o primeiro capítulo
+		ainda não lido do dia escolhido (ou o primeiro, se todos
+		já foram lidos)."""
+		dia = self.planoDiaAtual or self.planManager.get_dia_atual()
+		leituras = self.planManager.dia(dia)
+		if not leituras:
+			return
+		alvo = None
+		for sigla, cap in leituras:
+			if not self.readManager.is_read(sigla, cap):
+				alvo = (sigla, cap)
+				break
+		if alvo is None:
+			alvo = leituras[0]
+		self.planoDiaAtual = dia
+		self.planoLeituras = leituras
+		self._push_navigation_state()
+		self._abrirCapituloPlano(alvo[0], alvo[1])
+
+	def _proximoCapituloPlano(self):
+		"""Botão "Próximo" dentro da leitura do plano: vai para o
+		próximo capítulo do dia. No último capítulo do dia, abre o
+		diálogo de conclusão do dia — mas só se todos os capítulos
+		do dia já foram lidos; se ainda faltar algum, volta para o
+		primeiro capítulo não lido do dia."""
+		dia = self.planoDiaAtual or self.planManager.dia_do_capitulo(self.livroAtual, self.capituloAtual)
+		if not dia:
+			return
+		leituras = self.planManager.dia(dia)
+		indice = None
+		for i, (sigla, cap) in enumerate(leituras):
+			if sigla == self.livroAtual and cap == self.capituloAtual:
+				indice = i
+				break
+		if indice is None:
+			return
+		if indice < len(leituras) - 1:
+			sigla, cap = leituras[indice + 1]
+			self._abrirCapituloPlano(sigla, cap)
+			return
+		if self.planManager.dia_concluido(dia):
+			self._dialogoConcluirDiaPlano(dia)
+			return
+		self.anunciar("Ainda há capítulos não lidos neste dia.")
+		for sigla, cap in leituras:
+			if not self.readManager.is_read(sigla, cap):
+				self.planoDiaAtual = dia
+				self.planoLeituras = leituras
+				self._abrirCapituloPlano(sigla, cap)
+				return
+
+	def _dialogoConcluirDiaPlano(self, dia):
+		"""Último capítulo do dia: o dia só fica concluído quando o
+		leitor confirma aqui. "Avançar para o dia N+1" abre as
+		leituras do próximo dia; "Concluir" volta para a lista de
+		dias. No dia 365 não há dia seguinte — só "Concluir"."""
+		if dia >= 365:
+			dlg = wx.Dialog(self, title="Plano de leitura concluído")
+			texto = wx.StaticText(dlg, label="Dia 365 de 365 concluído!\n\nParabéns, você leu a Bíblia toda em um ano!")
+			btnConcluir = wx.Button(dlg, label="Concluir")
+			btnConcluir.Bind(wx.EVT_BUTTON, lambda e: dlg.EndModal(wx.ID_OK))
+			sizer = wx.BoxSizer(wx.VERTICAL)
+			sizer.Add(texto, 0, wx.ALL, 12)
+			sizer.Add(btnConcluir, 0, wx.ALL | wx.ALIGN_CENTER, 12)
+			dlg.SetSizer(sizer)
+			sizer.Fit(dlg)
+			self._bind_global_shortcuts_to_dialog(dlg)
+			if dlg.ShowModal() == wx.ID_OK:
+				self.anunciar("Dia 365 de 365 concluído!")
+				self.planManager.set_dia_atual(365)
+				self._navigationStack = [s for s in self._navigationStack if s.get("nivel") != "planoDia"]
+				self.mostrarPlano()
+			dlg.Destroy()
+			return
+		dlg = wx.Dialog(self, title="Dia concluído")
+		texto = wx.StaticText(dlg, label=f"Dia {dia} de 365 concluído, avançar para o dia {dia + 1}?")
+		btnAvancar = wx.Button(dlg, label=f"Avançar para o dia {dia + 1}")
+		btnConcluir = wx.Button(dlg, label="Concluir")
+		btnAvancar.Bind(wx.EVT_BUTTON, lambda e: dlg.EndModal(wx.ID_YES))
+		btnConcluir.Bind(wx.EVT_BUTTON, lambda e: dlg.EndModal(wx.ID_OK))
+		sizer = wx.BoxSizer(wx.VERTICAL)
+		sizer.Add(texto, 0, wx.ALL, 12)
+		sizerBotoes = wx.BoxSizer(wx.HORIZONTAL)
+		sizerBotoes.Add(btnAvancar, 0, wx.ALL, 6)
+		sizerBotoes.Add(btnConcluir, 0, wx.ALL, 6)
+		sizer.Add(sizerBotoes, 0, wx.ALL | wx.ALIGN_CENTER, 6)
+		dlg.SetSizer(sizer)
+		sizer.Fit(dlg)
+		self._bind_global_shortcuts_to_dialog(dlg)
+		resultado = dlg.ShowModal()
+		dlg.Destroy()
+		if resultado == wx.ID_YES:
+			self.anunciar(f"Dia {dia} de 365 concluído!")
+			self.planManager.set_dia_atual(dia + 1)
+			self._navigationStack = [s for s in self._navigationStack if s.get("nivel") != "planoDia"]
+			self.mostrarPlanoDia(dia + 1)
+		elif resultado == wx.ID_OK:
+			self.anunciar(f"Dia {dia} de 365 concluído!")
+			prox = self.planManager.proximo_pendente(dia)
+			self.planManager.set_dia_atual(prox if prox is not None else dia)
+			self._navigationStack = [s for s in self._navigationStack if s.get("nivel") != "planoDia"]
+			self.mostrarPlano()
 
 	def onKeyDown(self, event):
 		keyCode = event.GetKeyCode()
@@ -4602,6 +4728,14 @@ class BibliaFrame(wx.Frame):
 			self.btnProximo.Enable()
 		else:
 			self.btnProximo.Disable()
+		if getattr(self, "_leituraDoPlano", False):
+			# Plano: o botão é "Próximo" (vai para o próximo capítulo
+			# do dia) e fica ativo até no último capítulo, porque é
+			# ele que abre o diálogo de conclusão do dia.
+			self.btnProximo.SetLabel("Próximo")
+			self.btnProximo.Enable()
+		else:
+			self.btnProximo.SetLabel("Próximo Capítulo")
 		self.btnCopiar.Enable()
 		self.btnAdicionarNota.Enable()
 		self.btnRemoverNota.Disable()
