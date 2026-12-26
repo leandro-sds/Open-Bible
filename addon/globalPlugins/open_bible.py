@@ -709,6 +709,16 @@ class PlanManager:
 			return min(max(n, 1), 365)
 		return 1
 
+	def dia_efetivo_atual(self):
+		"""Dia que o leitor deve ler agora: o dia atual, se ainda
+		não foi concluído; se o dia atual já foi concluído, o
+		próximo dia pendente depois dele. None quando todos os
+		365 dias já foram concluídos."""
+		atual = self.get_dia_atual()
+		if not self.dia_concluido(atual):
+			return atual
+		return self.proximo_pendente(atual)
+
 	def get_dia_inicial(self):
 		"""Dia em que o plano começou no complemento (1 a 365)."""
 		try:
@@ -4830,8 +4840,10 @@ class BibliaFrame(wx.Frame):
 	def _dialogoConcluirDiaPlano(self, dia):
 		"""Último capítulo do dia: o dia só fica concluído quando o
 		leitor confirma aqui. "Avançar para o dia N+1" abre as
-		leituras do próximo dia; "Concluir" volta para a lista de
-		dias. No dia 365 não há dia seguinte — só "Concluir"."""
+		leituras do próximo dia; "Concluir" só confirma o dia
+		como lido e volta para a lista de dias ficando no mesmo
+		dia — o dia atual não muda. No dia 365 não há dia
+		seguinte — só "Concluir"."""
 		if dia >= 365:
 			dlg = wx.Dialog(self, title="Plano de leitura concluído")
 			texto = wx.StaticText(dlg, label="Dia 365 de 365 concluído!\n\nParabéns, você leu a Bíblia toda em um ano!")
@@ -4874,10 +4886,12 @@ class BibliaFrame(wx.Frame):
 			self.mostrarPlanoDia(dia + 1)
 		elif resultado == wx.ID_OK:
 			self.anunciar(f"Dia {dia} de 365 concluído!")
-			prox = self.planManager.proximo_pendente(dia)
-			self.planManager.set_dia_atual(prox if prox is not None else dia)
+			# "Concluir" só confirma o dia como lido e fica nele:
+			# o dia atual não muda e a lista continua no dia
+			# concluído. Só "Avançar para o dia N+1" muda o dia
+			# atual para o próximo dia.
 			self._navigationStack = [s for s in self._navigationStack if s.get("nivel") != "planoDia"]
-			self.mostrarPlano()
+			self.mostrarPlano(dia)
 
 	def onKeyDown(self, event):
 		keyCode = event.GetKeyCode()
@@ -5768,7 +5782,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 
 	def _verificarLembretePlano(self, na_carga=False):
 		"""Se algum lembrete do plano está devido (caixa marcada,
-		horário de hoje já passou, dia atual não concluído, ainda
+		horário de hoje já passou, dia a ler não concluído, ainda
 		não avisado hoje), mostra a notificação do Windows e
 		anuncia no NVDA, e marca o horário como avisado hoje. Lê
 		o progresso do disco a cada vez, para pegar mudanças
@@ -5789,7 +5803,14 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		try:
 			if not pm.foi_iniciado() or not pm.dias:
 				return
-			dia = pm.get_dia_atual()
+			# O dia a avisar é o dia efetivo: o dia atual, ou o
+			# próximo pendente quando o dia atual já foi concluído
+			# (por exemplo, depois de apertar só "Concluir" no
+			# diálogo do dia). Sem dia pendente — plano todo lido
+			# — não há o que avisar.
+			dia = pm.dia_efetivo_atual()
+			if dia is None:
+				return
 			agora = datetime.datetime.now().strftime("%H:%M")
 			hoje = datetime.date.today().isoformat()
 			hora1, ativo1, hora2, ativo2 = pm.get_lembretes()
